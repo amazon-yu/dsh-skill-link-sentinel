@@ -56,7 +56,7 @@ def _finding_to_dict(f: Finding) -> Dict[str, object]:
         "severity_basis": f.severity_basis,
         "shortlink_resolved_to": f.shortlink_resolved_to,
     }
-    return {
+    out = {
         "primary_key": f.primary_key,
         "signal_url": f.signal_url,
         "host": f.host,
@@ -69,6 +69,13 @@ def _finding_to_dict(f: Finding) -> Dict[str, object]:
         "evidence": evidence,
         "context_downgraded": f.context_downgraded,
     }
+    if f.occurrences:
+        out["occurrences"] = [
+            {"file": file, "line": line} for file, line in f.occurrences
+        ]
+        out["occurrence_count"] = len(f.occurrences)
+        out["urls"] = list(f.urls)
+    return out
 
 
 def overall_verdict(link_verdict: str, egress_verdict: Optional[str] = None) -> str:

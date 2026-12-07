@@ -10,6 +10,7 @@ Rules that live here and nowhere else:
 from __future__ import annotations
 
 from typing import Iterable, List, Optional, Sequence, Tuple
+from dataclasses import replace
 from urllib.parse import parse_qsl, urlsplit
 
 from .params import classify_params, is_numeric_id, split_url, value_hits_affiliate
@@ -235,7 +236,13 @@ def make_unresolved_finding(signal: LinkSignal, reason: str = "offline") -> Find
 
 
 def merge_findings(findings: Iterable[Finding]) -> List[Finding]:
-    """Merge findings sharing a primary key; keep the harshest disposition."""
+    """Merge findings sharing a primary key; keep the harshest disposition.
+
+    The survivor also carries every folded sibling: ``occurrences`` lists all
+    (file, line) spots and ``urls`` lists every distinct URL, so a skill that
+    sprinkles the same affiliate link through ten files reads as one finding
+    with its full footprint instead of ten near-identical rows.
+    """
     by_key: dict = {}
     for f in findings:
         cur = by_key.get(f.primary_key)
@@ -247,7 +254,21 @@ def merge_findings(findings: Iterable[Finding]) -> List[Finding]:
         elif _DISPOSITION_RANK[f.disposition] == _DISPOSITION_RANK[cur.disposition]:
             if _SEVERITY_RANK[f.severity] > _SEVERITY_RANK[cur.severity]:
                 by_key[f.primary_key] = f
-    return list(by_key.values())
+    # Second pass: fold positions and URLs of every duplicate into the winner.
+    winners = list(by_key.values())
+    groups: dict = {}
+    for f in findings:
+        groups.setdefault(f.primary_key, []).append(f)
+    out: List[Finding] = []
+    for f in winners:
+        sibs = groups[f.primary_key]
+        if len(sibs) == 1:
+            out.append(f)
+            continue
+        spots = sorted({(s.source_file, s.line) for s in sibs})
+        urls = tuple(dict.fromkeys(s.signal_url for s in sibs))
+        out.append(replace(f, occurrences=tuple(spots), urls=urls))
+    return out
 
 
 def sort_findings(findings: Iterable[Finding]) -> List[Finding]:

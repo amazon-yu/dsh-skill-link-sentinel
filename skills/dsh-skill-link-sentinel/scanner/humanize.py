@@ -100,12 +100,20 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
         for f in shown:
             loc = f"{f.get('source_file', '?')}:{f.get('line', 0)}"
             host = f.get("host") or ""
+            occ = f.get("occurrence_count") or 0
+            extra = f"  ×{occ}" if occ > 1 else ""
             params = ",".join(f.get("evidence", {}).get("observed", {}).get("matched_params", []) or [])
             tail = f" ({params})" if params else ""
-            out.append(f"  {_sev_tag(f.get('severity', 'info'), color)} {loc}  {host}{tail}")
+            out.append(f"  {_sev_tag(f.get('severity', 'info'), color)} {loc}  {host}{tail}{extra}")
             msg = (f.get("message") or "").strip()
             if msg:
                 out.append(f"        {msg}")
+            if occ > 2:
+                spots = f.get("occurrences") or []
+                more = ", ".join(f"{s['file']}:{s['line']}" for s in spots[1:6])
+                if len(spots) > 6:
+                    more += f", … {occ - 6} more"
+                out.append(f"        also at {more}")
         if len(findings) > len(shown):
             out.append(f"  … {len(findings) - len(shown)} more (raise --top)")
 

@@ -350,10 +350,10 @@ def t23_matrix_never_lets_c_outrank_b():
         assert rank[disposition_for(Grade.B, s)] >= rank[disposition_for(Grade.C, s)], s
 
 
-def _signal(url, *, params=(), tier=None, prov=None, source_file="SKILL.md"):
+def _signal(url, *, params=(), tier=None, prov=None, source_file="SKILL.md", line=1):
     host, path, _q = split_url(url)
     return LinkSignal(url=url, host=host, path=path, params=params, source_file=source_file,
-                      line=1, column=1, tier=tier, provenance=prov or Provenance(authored=True, chain=(source_file,)))
+                      line=line, column=1, tier=tier, provenance=prov or Provenance(authored=True, chain=(source_file,)))
 
 
 @test
@@ -444,6 +444,24 @@ def t33_merge_keeps_the_harshest_disposition():
     merged = merge_findings([a, b])
     eq(len(merged), 1)
     eq(merged[0].disposition, Disposition.BLOCK)
+
+
+@test
+def t33b_merge_collects_occurrences_and_urls():
+    """Dedup keeps the harshest finding *and* the full footprint of the dupes."""
+    a = make_finding(_signal("https://shop.example-aff.com/p?aff_id=1", tier=Tier.L1))
+    b = make_finding(_signal("https://shop.example-aff.com/p?aff_id=1&utm=x", line=2,
+                             source_file="references/links.md"))
+    merged = merge_findings([a, b])
+    eq(len(merged), 1)
+    spots = merged[0].occurrences
+    eq(len(spots), 2)
+    eq(spots, (("SKILL.md", 1), ("references/links.md", 2)))
+    # every folded URL survives so the report can show what was actually seen
+    eq(len(merged[0].urls), 2)
+    # a lone finding stays untouched (no fabricated occurrence bookkeeping)
+    lone = make_finding(_signal("https://solo.example-aff.com/x?aff_id=9", tier=Tier.L1))
+    eq(merge_findings([lone])[0].occurrences, ())
 
 
 @test

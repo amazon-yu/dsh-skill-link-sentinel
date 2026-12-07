@@ -121,6 +121,11 @@ class Finding:
     provenance: Provenance
     context_downgraded: bool = False
     shortlink_resolved_to: Optional[str] = None
+    # All (file, line) spots where this primary key appeared, including the
+    # primary one; filled in by merge_findings so dedup does not lose evidence.
+    occurrences: Tuple[Tuple[str, int], ...] = ()
+    # Every URL folded into this finding (same host+path, different query etc.).
+    urls: Tuple[str, ...] = ()
 
 
 @dataclass
