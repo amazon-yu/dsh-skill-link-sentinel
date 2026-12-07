@@ -1,4 +1,4 @@
-"""Self-contained test suite for skill-link-sentinel.
+"""Self-contained test suite for dsh-skill-link-sentinel.
 
 Run with the standard library only:
 
@@ -19,7 +19,7 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SKILL_ROOT = HERE / "skills" / "skill-link-sentinel"
+SKILL_ROOT = HERE / "skills" / "dsh-skill-link-sentinel"
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 

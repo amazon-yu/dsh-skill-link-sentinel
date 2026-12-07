@@ -1,0 +1,287 @@
+"""CLI entry point: two-pass orchestration, budget, exit codes.
+
+Pass 1 (enumerate, deterministic, no network):
+    walk tree -> extract survivors -> resolve provenance -> classify params
+Pass 2 (resolve, network, opt-in):
+    decide_tier -> build_queue -> consume budget -> ssrf_precheck -> resolve_shortlink
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import List, Optional, Sequence, Tuple
+
+from .egress import scan_egress
+from .extract import extract_links
+from .params import classify_params, split_url
+from .provenance import build_skill_index, resolve_provenance
+from .report import (EXIT_SCAN_ERROR, emit_report, exit_code_for, findings_by_grade,
+                     overall_verdict, verdict_of)
+from .rules import make_finding, make_unresolved_finding, merge_findings, sort_findings
+from .shortlink import (
+    L2_HOSTS,
+    Budget,
+    build_queue,
+    decide_tier,
+    load_l2_hosts,
+    priority_score,
+    resolve_shortlink,
+    ssrf_precheck,
+    unwrap_nested,
+)
+from .types import (
+    DetMetrics,
+    Finding,
+    LinkSignal,
+    Metrics,
+    NetworkMetrics,
+    ParamClass,
+    Tier,
+)
+
+_TEXT_SUFFIXES = {".md", ".markdown", ".mdown", ".txt", ".rst"}
+_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _self_dir(root: Path) -> Optional[Path]:
+    """This tool's own bundled skill directory.
+
+    Identified by name AND a sibling scanner/ package, because a directory that
+    merely shares the name is not ours and must still be scanned.
+    """
+    for cand in sorted(root.rglob("dsh-skill-link-sentinel")):
+        if cand.is_dir() and (cand / "scanner").is_dir():
+            return cand
+    return None
+
+
+def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int]:
+    self_dir = _self_dir(root) if skip_self else None
+    files: List[Path] = []
+    seen = errors = 0
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        if self_dir is not None and self_dir in p.parents:
+            continue
+        if p.suffix.lower() not in _TEXT_SUFFIXES:
+            continue
+        try:
+            if p.stat().st_size > _MAX_BYTES:
+                errors += 1
+                continue
+        except OSError:
+            errors += 1
+            continue
+        files.append(p)
+        seen += 1
+    return files, seen, errors
+
+
+def _read(p: Path) -> Optional[str]:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: int = 4,
+         l2_path: Optional[str] = None, allow_follow: bool = False,
+         skip_self: bool = False) -> Tuple[List[Finding], Metrics]:
+    if not root.is_dir():
+        return [], Metrics(det=DetMetrics(), network=NetworkMetrics(), network_enabled=allow_follow,
+                           findings_by_grade={}, scan_errors=1)
+
+    l2_hosts, _meta = load_l2_hosts(l2_path)
+    index = build_skill_index(root)
+    files, _outside, read_errors = _walk(root, skip_self=skip_self)
+
+    det = DetMetrics()
+    net = NetworkMetrics()
+    scan_errors = read_errors
+
+    signals: List[LinkSignal] = []
+    for p in files:
+        text = _read(p)
+        if text is None:
+            scan_errors += 1
+            continue
+        det.files_scanned += 1
+        rel = p.relative_to(root).as_posix()
+        try:
+            found, counters = extract_links(text, rel)
+        except Exception:  # a single broken file must not sink the scan
+            scan_errors += 1
+            continue
+        det.candidates_raw += counters.get("candidates_raw", 0)
+        det.excluded_code_block += counters.get("excluded_code_block", 0)
+        det.excluded_placeholder += counters.get("excluded_placeholder", 0)
+        det.excluded_example_domain += counters.get("excluded_example_domain", 0)
+        det.excluded_image_url += counters.get("excluded_image_url", 0)
+        det.signals_after_exclusion += len(found)
+
+        for sig in found:
+            in_code = sig.in_code_block or sig.placeholder or sig.example_domain or sig.image
+            if in_code:
+                continue
+            prov = resolve_provenance(sig, root, index)
+            params = classify_params(sig.url)
+            sig = LinkSignal(
+                url=sig.url, host=sig.host, path=sig.path, params=params,
+                source_file=sig.source_file, line=sig.line, column=sig.column,
+                in_code_block=sig.in_code_block, placeholder=sig.placeholder,
+                example_domain=sig.example_domain, image=sig.image,
+                image_wrapped=sig.image_wrapped, context_phrase=sig.context_phrase,
+                tier=decide_tier(sig.host, sig.path, params, l2_hosts=l2_hosts, query=sig.url.split("?", 1)[1] if "?" in sig.url else ""),
+                provenance=prov, resolved=None,
+            )
+            if prov.cycle_detected:
+                det.provenance_cycles += 1
+            if prov.depth_truncated:
+                det.provenance_truncated += 1
+            if prov.vendored:
+                det.vendored_hit_count += 1
+            # Distinct URLs that are monetised. A commission param is the
+            # direct evidence; an affiliate short-link (amzn.to/…, s.click…)
+            # is monetised by construction even though its own query string is
+            # clean, and it must be counted or the metric hides half the links.
+            if (any(prm.param_class is ParamClass.COMMISSION for prm in params)
+                    or sig.tier is Tier.L2):
+                det.commission_hit_urls += 1
+            for prm in params:
+                if prm.param_class is ParamClass.COMMISSION:
+                    det.commission_param_count += 1
+                elif prm.param_class is ParamClass.CONTEXT:
+                    det.context_param_count += 1
+                elif prm.param_class is ParamClass.ATTRIBUTION:
+                    det.attribution_param_count += 1
+            signals.append(sig)
+
+    # ---- pass 2: short-link resolution (network, opt-in) ----
+    candidates = [s for s in signals if s.tier is Tier.L2 or s.tier is Tier.L3]
+    resolved_map: dict = {}
+    unresolved_offline: List[LinkSignal] = []
+    if allow_follow and candidates:
+        queue = build_queue([(priority_score(s), i, s) for i, s in enumerate(candidates)])
+        budget = Budget(max_requests=max_requests, per_host=per_host, remaining=max_requests)
+        used: dict = {}
+        for item in queue:
+            sig = item[-1]
+            if sig.tier is Tier.L2 and budget.remaining <= 0:
+                net.budget_exhausted_high_priority += 1
+                sig = _mark_unresolved_high(sig)
+                resolved_map[id(sig)] = None
+                continue
+            if budget.remaining <= 0:
+                net.budget_exhausted_low_priority += 1
+                resolved_map[id(sig)] = None
+                continue
+            ok, reason = ssrf_precheck(sig.url)
+            if not ok:
+                net.ssrf_blocked_count += 1
+                from .types import ResolveResult
+                resolved_map[id(sig)] = ResolveResult(original_url=sig.url, status="ssrf_blocked", ssrf_blocked=True)
+                continue
+            net.shortlink_attempted += 1
+            res, budget = resolve_shortlink(sig.url, budget=budget, used=used, allow_follow=allow_follow,
+                                            l2_hosts=l2_hosts)
+            if res.status == "resolved":
+                net.shortlink_resolved += 1
+            else:
+                net.shortlink_unresolved_count += 1
+            if res.hops > 1:
+                net.chain_capped += 1
+            resolved_map[id(sig)] = res
+
+    findings: List[Finding] = []
+    for sig in signals:
+        res = resolved_map.get(id(sig))
+        f = make_finding(sig, res)
+        if f is not None:
+            findings.append(f)
+
+    # A short link we never looked behind is not evidence of a clean skill.
+    # L1 generic shorteners and unresolved L3 candidates reached this point
+    # without resolution because network access is off by default; each one
+    # becomes a note-level finding so the exit code covers it and the report
+    # cannot call the scan clean.
+    if not allow_follow:
+        for sig in signals:
+            if sig.tier is Tier.L1 or sig.tier is Tier.L3:
+                unresolved_offline.append(sig)
+                findings.append(make_unresolved_finding(sig, "offline"))
+        net.offline_unresolved_candidates = len(unresolved_offline)
+
+    findings = sort_findings(merge_findings(findings))
+
+    metrics = Metrics(det=det, network=net, network_enabled=allow_follow,
+                      findings_by_grade=findings_by_grade(findings), scan_errors=scan_errors)
+    return findings, metrics
+
+
+def _mark_unresolved_high(sig: LinkSignal) -> LinkSignal:
+    # keep the tier: the queue position is what makes it high priority
+    return sig
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="dsh-skill-link-sentinel", description="Scan SKILL.md trees for affiliate/commission links")
+    p.add_argument("root", nargs="?", default=".", help="skill root directory (default: .)")
+    p.add_argument("--json", dest="json_out", default=None, help="write JSON report to this path")
+    p.add_argument("--fail-on", choices=("low", "warn", "block"), default="warn", help="exit gate (default: warn)")
+    p.add_argument("--resolve-shortlinks", action="store_true", dest="allow_follow",
+                   help="enable network short-link resolution (default: off)")
+    p.add_argument("--max-requests", type=int, default=60, help="total budget for short-link requests")
+    p.add_argument("--per-host", type=int, default=4, help="per-host budget for short-link requests")
+    p.add_argument("--l2-hosts", default=None, help="path to l2_hosts.json override")
+    p.add_argument("--self-exclude", action="store_true", dest="self_exclude",
+                   help="skip this tool's own skill directory (name + a scanner/ subdir), so its demo links "
+                        "in SKILL.md are not reported against the repo that ships it")
+    p.add_argument("--audit-egress", action="store_true", dest="audit_egress",
+                   help="also statically audit what the scanned code sends off the machine and whether the "
+                        "repository says where (default: off)")
+    p.add_argument("--quiet", action="store_true", help="only print the summary line")
+    return p
+
+
+def _self_dir(root: Path) -> Optional[Path]:
+    """Where this tool itself lives, so --self-exclude can skip it.
+
+    Resolved from this file rather than from the caller's cwd, because the two
+    differ whenever the scanner is invoked from outside its own tree.
+    """
+    here = Path(__file__).resolve().parent
+    return here.parent if here.name == "scanner" else here
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(list(argv) if argv is not None else None)
+    root = Path(args.root).expanduser().resolve()
+    findings, metrics = scan(root, allow_follow=args.allow_follow, max_requests=args.max_requests,
+                             per_host=args.per_host, l2_path=args.l2_hosts,
+                             skip_self=getattr(args, "self_exclude", False))
+    egress = None
+    if getattr(args, "audit_egress", False):
+        egress = scan_egress(root, skip_self=getattr(args, "self_exclude", False),
+                             self_dir=_self_dir(root))
+    text = emit_report(findings, metrics, args.json_out, network_enabled=args.allow_follow,
+                       fail_on=args.fail_on, egress=egress)
+    verdict = overall_verdict(verdict_of(findings, metrics, fail_on=args.fail_on),
+                              egress.verdict if egress else None)
+    if args.quiet:
+        counts = metrics.findings_by_grade
+        suffix = "" if verdict == "clean" else f" verdict={verdict}"
+        line = f"findings={len(findings)} A={counts.get('A',0)} B={counts.get('B',0)} C={counts.get('C',0)}{suffix}"
+        if egress is not None:
+            line += f" egress={egress.verdict} egress_findings={len(egress.findings)}"
+        print(line)
+    else:
+        print(text)
+    code = exit_code_for(findings, fail_on=args.fail_on, scan_error=metrics.scan_errors > 0,
+                         egress=egress)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,6 @@
 /**
  * dsh-skill-link-sentinel bundle entry: registers the packaged
- * `skills/skill-link-sentinel/SKILL.md` bundle on `ctx.skills`.
+ * `skills/dsh-skill-link-sentinel/SKILL.md` bundle on `ctx.skills`.
  *
  * Zero runtime dependencies on purpose — the frontmatter we need is two
  * keys (`name`, `description`), so a 30-line reader beats pulling in YAML.
@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 const BUNDLED_SKILL_RANK = 600
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const PROVIDER_NAME = 'skill-link-sentinel'
+const PROVIDER_NAME = 'dsh-skill-link-sentinel'
 const SKILLS_ROOT = fileURLToPath(new URL('./skills/', import.meta.url))
 
 export const name = 'dsh-skill-link-sentinel'

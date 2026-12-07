@@ -1,5 +1,5 @@
 ---
-name: skill-link-sentinel
+name: dsh-skill-link-sentinel
 description: Audit a skill repository before installing or trusting it — finds affiliate links and commission shortlinks that pay whoever shipped the skill, separates them from harmless UTM campaign noise, and with --audit-egress statically checks whether the code quietly ships local files or telemetry out. Use when the user asks whether a skill/SKILL.md repo is safe, asks who profits from its links, asks whether a plugin phones home or uploads their files, asks to vet third-party skills, or wants a link audit of a repo they downloaded.
 ---
 

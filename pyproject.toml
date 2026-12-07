@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "skill-link-sentinel"
+name = "dsh-skill-link-sentinel"
 version = "1.0.0"
 description = "Audit SKILL.md trees for affiliate and commission links"
 readme = "README.md"
@@ -17,8 +17,8 @@ classifiers = [
 ]
 
 [project.scripts]
-skill-link-sentinel = "scanner.main:main"
+dsh-skill-link-sentinel = "scanner.main:main"
 
 [tool.setuptools]
-package-dir = { "" = "skills/skill-link-sentinel" }
+package-dir = { "" = "skills/dsh-skill-link-sentinel" }
 packages = ["scanner"]

@@ -1,7 +1,7 @@
 {
   "name": "dsh-skill-link-sentinel",
   "version": "1.0.0",
-  "description": "DSH bundle that registers the skill-link-sentinel skill: audits SKILL.md trees for monetised links and separates them from harmless UTM campaign noise.",
+  "description": "DSH bundle that registers the dsh-skill-link-sentinel skill: audits SKILL.md trees for monetised links and separates them from harmless UTM campaign noise.",
   "type": "module",
   "main": "index.js",
   "exports": {

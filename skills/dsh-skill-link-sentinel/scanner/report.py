@@ -142,7 +142,7 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         )
 
     return {
-        "tool": "skill-link-sentinel",
+        "tool": "dsh-skill-link-sentinel",
         "version": "1.0.0",
         "network_enabled": network_enabled,
         "verdict": overall_verdict(verdict_of(ordered, metrics, fail_on=fail_on),

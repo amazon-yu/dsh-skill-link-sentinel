@@ -1,4 +1,4 @@
-# skill-link-sentinel
+# dsh-skill-link-sentinel
 
 审计一棵 `SKILL.md` 目录树，找出其中的**返佣 / 推广 / 联盟（affiliate、commission）链接**，输出可机器读取的 JSON 报告和进程退出码。
 
@@ -40,23 +40,23 @@ git clone https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel.git
 cd dsh-skill-link-sentinel
 
 # 扫一棵树，人读输出
-python skills/skill-link-sentinel/scripts/run.py /path/to/some-skill
+python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/some-skill
 
 # 写 JSON 报告，供 CI 消费
-python skills/skill-link-sentinel/scripts/run.py /path/to/some-skill --json report.json
+python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/some-skill --json report.json
 
 # 只输出一行汇总，适合嵌脚本
-python skills/skill-link-sentinel/scripts/run.py /path/to/some-skill --quiet
+python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/some-skill --quiet
 ```
 
 不传 `root` 时扫当前目录。
 
-扫描器本体在 `skills/skill-link-sentinel/scanner/`，`scripts/run.py` 只是把该目录放进 `sys.path` 后转发参数，所以从仓库根或从任意目录调用都不用先 `cd`。三个平台脚本等价：`scripts/run.sh`、`scripts/run.ps1`、`scripts/run.cmd`。
+扫描器本体在 `skills/dsh-skill-link-sentinel/scanner/`，`scripts/run.py` 只是把该目录放进 `sys.path` 后转发参数，所以从仓库根或从任意目录调用都不用先 `cd`。三个平台脚本等价：`scripts/run.sh`、`scripts/run.ps1`、`scripts/run.cmd`。
 
 ## CLI
 
 ```
-python skills/skill-link-sentinel/scripts/run.py [root]
+python skills/dsh-skill-link-sentinel/scripts/run.py [root]
     --json PATH              写 JSON 报告到该路径
     --fail-on {low,warn,block}   退出码闸门，默认 warn
     --resolve-shortlinks     开启短链解析（联网，默认关闭）
@@ -128,14 +128,14 @@ JSON 里 `"egress": null` 表示**没跑这次审计**，永远不等于「没�
 直接用 `$?` 挂进 CI 前置检查即可：
 
 ```bash
-python skills/skill-link-sentinel/scripts/run.py ./skills --fail-on block || { echo "发现返佣链接，阻断合入"; exit 1; }
+python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block || { echo "发现返佣链接，阻断合入"; exit 1; }
 ```
 
 ## JSON 报告结构
 
 ```jsonc
 {
-  "tool": "skill-link-sentinel",
+  "tool": "dsh-skill-link-sentinel",
   "version": "1.0.0",
   "network_enabled": false,
   "summary": {
@@ -245,7 +245,7 @@ python skills/skill-link-sentinel/scripts/run.py ./skills --fail-on block || { e
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 45 个用例，从仓库根运行
+python tests.py          # 54 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、端到端全流程。
@@ -256,7 +256,7 @@ python tests.py          # 45 个用例，从仓库根运行
 index.js                      DSH 插件入口：把下面这个 skill 注册给 harness
 package.json                  dsh.bundle → ./cordis.patch.yml
 cordis.patch.yml              插件装载补丁
-skills/skill-link-sentinel/
+skills/dsh-skill-link-sentinel/
   SKILL.md                    技能说明（插件加载面，零执行零联网）
   scanner/
     __init__.py               只导出类型与版本号
@@ -271,7 +271,7 @@ skills/skill-link-sentinel/
     main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
   data/l2_hosts.json          外挂 L2 主机表
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      45 用例
+tests.py                      54 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。
