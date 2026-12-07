@@ -869,13 +869,16 @@ def t63_skill_md_flags_all_exist_in_argparse():
     """Every `--flag` documented in SKILL.md must be a real parser option.
 
     SKILL.md is what the agent reads at runtime; a flag that drifted out of the
-    CLI makes the skill lie to its own user. Collect every --word mentioned
-    anywhere in the file and require each to parse.
+    CLI makes the skill lie to its own user. Collect every standalone --name
+    token mentioned anywhere in the file and require each to parse. Anchored
+    on both sides: a bare word like "walk" in a prose table cell is not a
+    flag, but `--walk` written in backticks is a flag shape and stays in
+    scope.
     """
     import re
     text = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
     parser = cli.build_parser()
-    documented = set(re.findall(r"--([a-z][a-z0-9-]+)", text))
+    documented = set(re.findall(r"(?<![\w.\-])--([a-z][a-z0-9-]+)(?![\w-])", text))
     real = set()
     for a in parser._actions:
         for opt in a.option_strings or ():
