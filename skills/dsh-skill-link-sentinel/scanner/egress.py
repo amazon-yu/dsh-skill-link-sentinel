@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .rules import disposition_for
 from .types import Disposition, Grade, Severity
+from .walk import collect as walk_collect, MAX_WALK_FILES
 
 # --------------------------------------------------------------------------
 # what gets read
@@ -209,6 +210,9 @@ class EgressMetrics:
     disclosure_found: bool = False
     docs_scanned: int = 0
     scan_errors: int = 0
+    # Set when the candidate walk hit the file cap: the audit is truncated,
+    # and the note says by how much. Serialised into the report.
+    truncated_note: str = ""
 
 
 @dataclass
@@ -422,9 +426,10 @@ def _read_docs(root: Path) -> Tuple[str, int]:
     """All prose in the repo, flattened. Used only to look for a disclosure."""
     chunks: List[str] = []
     count = 0
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in _DOC_SUFFIXES:
-            continue
+    docs, _skipped = walk_collect(
+        root, keep=lambda p: p.suffix.lower() in _DOC_SUFFIXES, limit=MAX_WALK_FILES
+    )
+    for p in docs:
         lines = _read_lines(p)
         if lines is None:
             continue
@@ -510,15 +515,23 @@ def scan_egress(root: Path, *, skip_self: bool = False,
     det = EgressMetrics()
     hits: List[EgressHit] = []
 
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or not _in_scope(p):
-            continue
+    def _in_audit(p: Path) -> bool:
+        if not _in_scope(p):
+            return False
         if skip_self and self_dir is not None and self_dir in p.parents:
-            continue
-        if _is_own_rule_table(p):
-            continue
-        if _is_test_fixture(p):
-            continue
+            return False
+        if _is_own_rule_table(p) or _is_test_fixture(p):
+            return False
+        return True
+
+    files, files_skipped_cap = walk_collect(root, keep=_in_audit, limit=MAX_WALK_FILES)
+    if files_skipped_cap:
+        # The audit saw only part of the tree: nobody looked at everything,
+        # so "every destination is disclosed" cannot be claimed. The skip
+        # count rides along in the verdict reason the caller reports.
+        det.scan_errors += 1
+        det.truncated_note = f"{files_skipped_cap} file(s) past the {MAX_WALK_FILES}-file cap were not audited"
+    for p in files:
         lines = _read_lines(p)
         if lines is None:
             det.scan_errors += 1

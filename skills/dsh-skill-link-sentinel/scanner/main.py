@@ -41,6 +41,7 @@ from .types import (
     ParamClass,
     Tier,
 )
+from . import walk as walk_mod
 
 _TEXT_SUFFIXES = {".md", ".markdown", ".mdown", ".txt", ".rst"}
 _MAX_BYTES = 2 * 1024 * 1024
@@ -56,28 +57,21 @@ def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int,
     `metrics.deterministic.files_skipped_cap` — reported, not silent.
     """
     self_dir = _self_dir(root) if skip_self else None
-    files: List[Path] = []
-    seen = errors = cap_skipped = 0
-    for p in sorted(root.rglob("*")):
-        if not p.is_file():
-            continue
+
+    def keep(p: Path) -> bool:
         if self_dir is not None and self_dir in p.parents:
-            continue
-        if p.suffix.lower() not in _TEXT_SUFFIXES:
-            continue
-        if len(files) >= _MAX_FILES:
-            errors += 1  # cap reached: the skip is a scan truncation
-            cap_skipped += 1
-            continue
+            return False
+        return p.suffix.lower() in _TEXT_SUFFIXES
+
+    files, cap_skipped = walk_mod.collect(root, keep=keep, limit=_MAX_FILES)
+    seen = len(files)
+    errors = cap_skipped
+    for p in files:
         try:
             if p.stat().st_size > _MAX_BYTES:
                 errors += 1
-                continue
         except OSError:
             errors += 1
-            continue
-        files.append(p)
-        seen += 1
     return files, seen, errors, cap_skipped
 
 

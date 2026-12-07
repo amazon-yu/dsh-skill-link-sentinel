@@ -109,8 +109,12 @@ def build_skill_index(skill_root: Path) -> Dict[str, Tuple[str, ...]]:
     index: Dict[str, Tuple[str, ...]] = {}
     if not root.exists():
         return index
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in (".md", ".markdown"):
+    from .walk import collect as walk_collect, MAX_WALK_FILES
+    md_files, _skipped = walk_collect(
+        root, keep=lambda p: p.suffix.lower() in (".md", ".markdown"), limit=MAX_WALK_FILES
+    )
+    for path in md_files:
+        if not path.is_file():
             continue
         # rglob yields root-prefixed paths; feeding them back through _norm
         # (which expects a root-relative path) double-prefixed every key, so an

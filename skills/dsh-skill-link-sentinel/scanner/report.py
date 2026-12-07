@@ -231,6 +231,7 @@ def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]
             "disclosure_found": m.disclosure_found,
             "docs_scanned": m.docs_scanned,
             "scan_errors": m.scan_errors,
+            "truncated_note": m.truncated_note,
         },
     }
 
