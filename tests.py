@@ -847,6 +847,16 @@ def t63_skill_md_flags_all_exist_in_argparse():
     assert {"json", "fail-on"} <= real
 
 
+# ------------------------------------------------- pyproject package dir -----
+@test
+def t71_pyproject_packages_the_scanner():
+    """The published wheel must actually contain the scanner package and CLI entry."""
+    text = (Path(__file__).parent / "pyproject.toml").read_text(encoding="utf-8")
+    assert '[project.scripts]' in text, "console entry point missing"
+    assert 'dsh-skill-link-sentinel' in text, "script name must be the tool identity"
+    assert '"scanner"' in text, "packages must name the scanner package explicitly"
+
+
 # ------------------------------------------------------- walk cap ------------
 @test
 def t69_walk_cap_reports_skipped_files():
