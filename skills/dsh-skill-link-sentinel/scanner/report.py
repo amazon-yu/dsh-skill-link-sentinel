@@ -6,6 +6,7 @@ block must stay byte-identical between two runs on the same tree.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
@@ -132,7 +133,8 @@ def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "war
 
 def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: bool = False,
                  fail_on: str = "warn",
-                 egress: Optional[EgressResult] = None) -> Dict[str, object]:
+                 egress: Optional[EgressResult] = None,
+                 out: Optional[str] = None) -> Dict[str, object]:
     ordered = sort_findings(findings)
     det = metrics.det
     net = metrics.network
@@ -157,7 +159,7 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
             f"this scan is NOT a clean result — rerun with --resolve-shortlinks to classify them"
         )
 
-    return {
+    report = {
         "tool": "dsh-skill-link-sentinel",
         "version": "1.0.0",
         "network_enabled": network_enabled,
@@ -206,6 +208,16 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         "findings": [_finding_to_dict(f) for f in ordered],
         "egress": _egress_block(egress),
     }
+    if out:
+        # The per-URL exemption detail is written next to the report as
+        # exemptions.json; the report carries its sha256 instead of inlining
+        # it, so there is exactly one source of truth for the detail and the
+        # hash proves the report and the detail file belong together.
+        details = list(getattr(metrics.det, "exempt_details", []) or [])
+        canon = json.dumps(details, ensure_ascii=False, indent=2, sort_keys=True)
+        report["exemptions_sha"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+        Path(out).with_name("exemptions.json").write_text(canon + "\n", encoding="utf-8")
+    return report
 
 
 def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]:
@@ -266,7 +278,7 @@ def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = 
     differs.
     """
     report = build_report(findings, metrics, network_enabled=network_enabled, fail_on=fail_on,
-                          egress=egress)
+                          egress=egress, out=out)
     if compact:
         text = json.dumps(report, ensure_ascii=False, separators=(",", ":"), sort_keys=False)
     else:

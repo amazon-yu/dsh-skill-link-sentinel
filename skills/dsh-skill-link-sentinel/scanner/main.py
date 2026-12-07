@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 from .egress import scan_egress
+from .exemptions import exemption_matches, load_exemptions
 from .extract import extract_links
 from .humanize import format_report_text, format_summary_line
 from .params import classify_params, split_url
@@ -84,7 +85,7 @@ def _read(p: Path) -> Optional[str]:
 
 def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: int = 4,
          l2_path: Optional[str] = None, allow_follow: bool = False,
-         skip_self: bool = False) -> Tuple[List[Finding], Metrics]:
+         skip_self: bool = False, exempt_path: Optional[str] = None) -> Tuple[List[Finding], Metrics]:
     if not root.is_dir():
         return [], Metrics(det=DetMetrics(), network=NetworkMetrics(), network_enabled=allow_follow,
                            findings_by_grade={}, scan_errors=1)
@@ -95,6 +96,10 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
         # these hosts, and scanning without them under-reports monetised links.
         return [], Metrics(det=DetMetrics(), network=NetworkMetrics(), network_enabled=allow_follow,
                            findings_by_grade={}, scan_errors=1, warnings=[l2_meta["error"]])
+    exempt_entries, exempt_meta = load_exemptions(exempt_path)
+    if exempt_meta.get("error"):
+        return [], Metrics(det=DetMetrics(), network=NetworkMetrics(), network_enabled=allow_follow,
+                           findings_by_grade={}, scan_errors=1, warnings=[exempt_meta["error"]])
     index = build_skill_index(root)
     det = DetMetrics()
     net = NetworkMetrics()
@@ -126,6 +131,16 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
         det.signals_after_exclusion += len(found)
 
         for sig in found:
+            # Exemption check: a URL on the internal-use list leaves the
+            # findings but stays accounted for — count plus a per-URL detail
+            # line the report hashes, so exemption can never mean silence.
+            reason = exemption_matches(sig.url, sig.host, exempt_entries)
+            if reason is not None:
+                det.excluded_exempt += 1
+                det.exempt_details.append(
+                    {"url": sig.url, "file": rel, "line": sig.line, "reason": reason}
+                )
+                continue
             in_code = sig.in_code_block or sig.placeholder or sig.example_domain or sig.image
             if in_code and not sig.code_exec:
                 continue
@@ -265,6 +280,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="path to an extra l2_hosts.json; its hosts are merged over the built-in "
                         "list (never replacing it); an unreadable or malformed file aborts the "
                         "scan with exit code 3")
+    p.add_argument("--exempt-file", default=None,
+                   help="path to an extra exemptions.json; its entries are merged over the built-in "
+                        "internal-use list (never replacing it); an unreadable or malformed file aborts "
+                        "the scan with exit code 3")
     p.add_argument("--self-exclude", action="store_true", dest="self_exclude",
                    help="skip this tool's own skill directory (name + a scanner/ subdir), so its demo links "
                         "in SKILL.md are not reported against the repo that ships it")
@@ -300,7 +319,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     root = Path(args.root).expanduser().resolve()
     findings, metrics = scan(root, allow_follow=args.allow_follow, max_requests=args.max_requests,
                              per_host=args.per_host, l2_path=args.l2_hosts,
-                             skip_self=getattr(args, "self_exclude", False))
+                             skip_self=getattr(args, "self_exclude", False),
+                             exempt_path=getattr(args, "exempt_file", None))
     egress = None
     if getattr(args, "audit_egress", False):
         egress = scan_egress(root, skip_self=getattr(args, "self_exclude", False),

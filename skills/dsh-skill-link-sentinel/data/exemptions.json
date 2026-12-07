@@ -1,0 +1,9 @@
+{
+  "version": "2026.12.7",
+  "source": "built-in internal-use exemptions for the sentinel's own docs and fixtures. A hit is excluded from findings but stays accounted for: the scan reports excluded_exempt (count) plus a per-URL detail entry (url, file, line, reason) and the hash of that detail file, so an exemption can never become silent suppression. Merge-only, like l2_hosts.json: --exempt-file can only ADD entries, never remove built-in ones. 'url' matches as an exact URL string OR as a host suffix (a value without a scheme and with no '/' matches any URL on that host or a sub-domain of it).",
+  "entries": [
+    {"url": "w3.org", "reason": "W3C namespace/schema references in documentation"},
+    {"url": "schema.org", "reason": "schema.org structured-data references in documentation"},
+    {"url": "developer.mozilla.org", "reason": "MDN documentation links in examples"}
+  ]
+}

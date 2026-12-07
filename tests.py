@@ -1991,6 +1991,98 @@ def t82_adversarial_fixtures_are_captured():
     eq(finding.severity, Severity.HIGH)
 
 
+
+# --------------------------------------------- exemption list (excluded_exempt) ----
+@test
+def t83_builtin_exemption_matches_by_host_and_counts():
+    """A URL on the internal-use exemption list is dropped from findings but
+    stays accounted for: excluded_exempt increments and a detail line records
+    url/file/line/reason."""
+    from scanner.exemptions import exemption_matches, load_exemptions
+    entries, meta = load_exemptions()
+    assert entries, "built-in exemption list must not be empty"
+    assert not meta.get("error"), meta
+    # host-suffix match (bare-host entry)
+    eq(exemption_matches("https://docs.w3.org/spec", "docs.w3.org", entries), entries[0]["reason"])
+    eq(exemption_matches("https://w3.org", "w3.org", entries), entries[0]["reason"])
+    # a lookalike host is NOT exempt (suffix must be dot-anchored)
+    eq(exemption_matches("https://w3.org.evil-aff.com/x", "w3.org.evil-aff.com", entries), None)
+    # exact-URL match when the entry carries a scheme
+    eq(exemption_matches("https://developer.mozilla.org/a", "developer.mozilla.org",
+                         [{"url": "https://developer.mozilla.org/a", "reason": "r"}]), "r")
+
+
+@test
+def t84_exempt_url_skips_findings_end_to_end():
+    """scan() over a tree whose only link is an exempt host: no findings, but
+    excluded_exempt=1 and the detail line names the file and line."""
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "skill"
+        base.mkdir(parents=True)
+        (base / "SKILL.md").write_text(
+            "# demo\n\nsee https://w3.org/Consortium for the standard\n", encoding="utf-8")
+        findings, metrics = cli.scan(base)
+        eq(findings, [])
+        eq(metrics.det.excluded_exempt, 1)
+        eq(len(metrics.det.exempt_details), 1)
+        d = metrics.det.exempt_details[0]
+        eq(d["url"], "https://w3.org/Consortium")
+        eq(d["line"], 3)
+        assert d["reason"], "detail must carry the exemption reason"
+
+
+@test
+def t85_exempt_file_merges_and_broken_file_aborts():
+    """--exempt-file adds entries over the built-in list (merge-only); an
+    unreadable or malformed file aborts the scan with exit code 3."""
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "skill"
+        base.mkdir(parents=True)
+        (base / "SKILL.md").write_text(
+            "# demo\n\nhttps://partner.internal-aff.com/x?aff_id=1\n", encoding="utf-8")
+
+        # without the file: normal finding
+        findings, metrics = cli.scan(base)
+        eq(len(findings), 1)
+
+        # with a merge file: same URL exempted, detail recorded
+        extra = Path(td) / "extra.json"
+        extra.write_text(json.dumps(
+            {"version": 1, "entries": [
+                {"url": "partner.internal-aff.com", "reason": "internal mirror, non-monetised"}]}),
+            encoding="utf-8")
+        findings, metrics = cli.scan(base, exempt_path=str(extra))
+        eq(findings, [])
+        eq(metrics.det.excluded_exempt, 1)
+
+        # broken file aborts
+        bad = Path(td) / "bad.json"
+        bad.write_text("{not json", encoding="utf-8")
+        findings, metrics = cli.scan(base, exempt_path=str(bad))
+        eq(metrics.scan_errors, 1)
+
+
+@test
+def t86_report_carries_exemptions_sha_and_detail_file():
+    """With --json-out, the report gets exemptions_sha and the detail lines
+    land in exemptions.json next to it; the hash matches the file content."""
+    import hashlib
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "skill"
+        base.mkdir(parents=True)
+        (base / "SKILL.md").write_text(
+            "# demo\n\nsee https://w3.org/Consortium for the standard\n", encoding="utf-8")
+        out_path = Path(td) / "report.json"
+        findings, metrics = cli.scan(base)
+        text = cli.emit_report(findings, metrics, str(out_path))
+        report = json.loads(text)
+        detail_file = out_path.with_name("exemptions.json")
+        assert detail_file.exists(), "exemptions.json must be written next to the report"
+        canon = detail_file.read_text(encoding="utf-8").rstrip("\n")
+        eq(hashlib.sha256(canon.encode("utf-8")).hexdigest(), report["exemptions_sha"])
+        assert json.loads(canon)[0]["url"] == "https://w3.org/Consortium"
+
+
 # ---------------------------------------------------------------- runner ----
 def run(verbose: bool = False) -> int:
     failures = []
