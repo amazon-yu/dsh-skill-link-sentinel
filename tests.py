@@ -819,6 +819,33 @@ def t57_dash_m_from_skill_dir_still_works():
     assert "--fail-on" in r.stdout, r.stdout + r.stderr
 
 
+# --- SKILL.md ↔ CLI drift guard ---------------------------------------------
+
+@test
+def t63_skill_md_flags_all_exist_in_argparse():
+    """Every `--flag` documented in SKILL.md must be a real parser option.
+
+    SKILL.md is what the agent reads at runtime; a flag that drifted out of the
+    CLI makes the skill lie to its own user. Collect every --word mentioned
+    anywhere in the file and require each to parse.
+    """
+    import re
+    text = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    parser = cli.build_parser()
+    documented = set(re.findall(r"--([a-z][a-z0-9-]+)", text))
+    real = set()
+    for a in parser._actions:
+        for opt in a.option_strings or ():
+            if opt.startswith("--"):
+                real.add(opt[2:])
+    real.discard("help")  # argparse's own -h/--help needs no doc sync
+    missing = sorted(d for d in documented if d not in real)
+    eq(missing, [], f"SKILL.md documents flags the CLI does not have: {missing}")
+    # sanity: the guard can actually see the core flags
+    assert {"json", "fail-on"} <= documented
+    assert {"json", "fail-on"} <= real
+
+
 # ----------------------------------------------------------- text output -----
 @test
 def t58_text_format_renders_readable_summary():
