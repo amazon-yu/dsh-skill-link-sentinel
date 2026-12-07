@@ -133,7 +133,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py [root]
 | `no-egress` | 全树没有「本地数据 + 网络 sink」的配对 |
 | `declared-egress` | 有 sink，且它连的每个 host 都在仓库自己的文字里点过名 |
 | `undeclared-egress` | 代码里连了某个 host，但仓库任何地方都没提——这才是发现 |
-| `unknown-incomplete` | 审计没有覆盖全树（`--walk` 超过 2 万文件上限、读文件失败等），存在 `scan_errors`，**不能**当作干净 |
+| `unknown-incomplete` | 审计没有覆盖全树（超过 2 万文件的遍历上限、读文件失败等），存在 `scan_errors`，**不能**当作干净 |
 
 `declared` 是更严也更有用的标准：**它不会因为 README 写了「本工具会使用网络」就放宽**，而是要求文字里点名具体 host。只说「会发一些数据」不算说明「发到哪」，所以 `disclosure_found` 与 `undeclared_hosts` 是独立报告的。
 
