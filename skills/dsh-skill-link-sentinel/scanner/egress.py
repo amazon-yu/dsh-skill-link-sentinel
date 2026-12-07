@@ -477,6 +477,24 @@ def _is_own_rule_table(p: Path) -> bool:
     return p.name == "egress.py" and p.parent.name == "scanner"
 
 
+_TEST_FILE = re.compile(r"(^|[/\\])(tests?\.py|conftest\.py|test_[^/\\]*\.py)$")
+
+
+def _is_test_fixture(p: Path) -> bool:
+    """Do not grade the synthetic sinks inside a self-hosted test suite.
+
+    The repo's own tests.py builds miniature trees whose literal source text
+    contains `fetch(...)` next to `readFileSync(...)`. A self-scan of a tree
+    that vendors this tool therefore reported its own test fixtures as HIGH
+    undeclared-egress findings. Real code under test is not egress evidence —
+    the same carve-out principle as ``_is_own_rule_table``, keyed on the file
+    name so an unrelated repo's genuinely named ``test_api.py`` is skipped too
+    (false negatives there cost a few HIGH lines, while false positives on a
+    clean repo cost the reader's trust in every verdict).
+    """
+    return bool(_TEST_FILE.search(p.name)) or p.name == "conftest.py"
+
+
 def scan_egress(root: Path, *, skip_self: bool = False,
                 self_dir: Optional[Path] = None) -> EgressResult:
     if not root.is_dir():
@@ -492,6 +510,8 @@ def scan_egress(root: Path, *, skip_self: bool = False,
         if skip_self and self_dir is not None and self_dir in p.parents:
             continue
         if _is_own_rule_table(p):
+            continue
+        if _is_test_fixture(p):
             continue
         lines = _read_lines(p)
         if lines is None:
