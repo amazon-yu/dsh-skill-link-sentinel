@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "window_days": 7,
+  "events": [
+    {
+      "repo": "GeekRicardo/claude-in-dsh",
+      "action": "notified",
+      "kind": "disclosure-granularity",
+      "at": "2026-12-07T12:06:47Z",
+      "evidence": "https://github.com/GeekRicardo/claude-in-dsh/issues/1",
+      "window_ends_at": "2026-12-14T12:06:47Z",
+      "note": "advisory issue: usage probe calls api.anthropic.com; README documents the feature but not the endpoint host"
+    }
+  ]
+}

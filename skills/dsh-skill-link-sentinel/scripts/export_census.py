@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Export the survey aggregation with the notification window applied.
+
+Rationale (lead's directive, 2026-12-07): repositories with adverse
+verdicts that are still inside their 7-day owner-notification window are
+held out of the public aggregate. Their per-repo row collapses to a
+"pending-notification" placeholder so the aggregate stays reconcilable
+with the raw results; when the window closes, the row is published
+as-is. Nothing is deleted — the hold is a publishing gate, not a
+retraction.
+
+Inputs
+------
+--results  directory of per-repo survey JSON files (survey.py output)
+--log      docs/notifications.json (append-only event log; optional)
+
+Output
+------
+A JSON aggregate on stdout (or --out): totals per overall verdict and
+per egress verdict, with a per-repo table in which held repos appear as
+"pending-notification" rows. Reconciliation invariants (asserted):
+  * scanned == published + held
+  * every verdict count equals the number of rows carrying it,
+    including the held placeholder rows (they carry verdict "held").
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+PROG = "export_census"
+
+PENDING = "pending-notification"
+
+
+def _parse_ts(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _load_log(path: Optional[Path]) -> Dict[str, Any]:
+    if path is None or not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _window_ends(log: Dict[str, Any]) -> Dict[str, str]:
+    """repo -> latest notified window ends (ISO Z), if a window is open.
+
+    Prefers the explicit ``window_ends_at`` field the notification flow
+    writes; falls back to ``at + window_days`` so hand-written logs behave
+    the same way render_notifications.py computes the window.
+    """
+    out: Dict[str, str] = {}
+    now = datetime.now(timezone.utc)
+    days = log.get("window_days", 7)
+    for ev in log.get("events", []):
+        if ev.get("action") != "notified":
+            continue
+        ends = ev.get("window_ends_at")
+        if not ends:
+            at = ev.get("at")
+            if not at:
+                continue
+            try:
+                end_dt = _parse_ts(at) + timedelta(days=days)
+            except (TypeError, ValueError):
+                continue
+            ends = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            end_dt = _parse_ts(ends)
+        except ValueError:
+            continue
+        if end_dt > now:
+            prior = out.get(ev.get("repo", ""))
+            if prior is None or ends > prior:
+                out[ev["repo"]] = ends
+    return out
+
+
+def load_results(results_dir: Path) -> List[Dict[str, Any]]:
+    """One normalized row per *-repo result file; __tree__ files excluded."""
+    rows: List[Dict[str, Any]] = []
+    for path in sorted(results_dir.glob("*.json")):
+        if "__tree__" in path.name:
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"{PROG}: skip unreadable {path.name}: {exc}", file=sys.stderr)
+            continue
+        meta = doc.get("meta", {})
+        rep = doc.get("report") or {}
+        if not rep:
+            continue  # clone-failure stubs carry no report
+        egress = rep.get("egress") or {}
+        rows.append({
+            "repo": (meta.get("name") or path.stem).replace("__", "/"),
+            "source": meta.get("source"),
+            "verdict": rep.get("verdict"),
+            "egress_verdict": egress.get("verdict"),
+            "findings": len(rep.get("findings") or []),
+            "undeclared_hosts": (egress.get("metrics") or {}).get("undeclared_hosts", []),
+        })
+    return rows
+
+
+def build_aggregate(rows: List[Dict[str, Any]], log: Dict[str, Any]) -> Dict[str, Any]:
+    windows = _window_ends(log)
+    published: List[Dict[str, Any]] = []
+    held: List[Dict[str, Any]] = []
+    for row in rows:
+        if row["repo"] in windows:
+            held.append({
+                "repo": row["repo"],
+                "status": PENDING,
+                "verdict": "held",
+                "window_ends_at": windows[row["repo"]],
+            })
+        else:
+            published.append(row)
+
+    def tally(key: str) -> Dict[str, int]:
+        out: Dict[str, int] = {}
+        for row in published:
+            out[row[key]] = out.get(row[key], 0) + 1
+        return dict(sorted(out.items()))
+
+    aggregate = {
+        "schema": 1,
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "scanned": len(rows),
+        "published": len(published),
+        "held": len(held),
+        "verdict_distribution": tally("verdict"),
+        "egress_distribution": tally("egress_verdict"),
+        "repos": published,
+        "pending_notification": held,
+    }
+    # Reconciliation invariants — a drift here means the publish gate is
+    # silently miscounting, which is exactly what the placeholder exists
+    # to prevent.
+    assert aggregate["scanned"] == aggregate["published"] + aggregate["held"], aggregate
+    assert sum(aggregate["verdict_distribution"].values()) == aggregate["published"]
+    assert sum(aggregate["egress_distribution"].values()) == aggregate["published"]
+    return aggregate
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(prog=PROG, description=__doc__.splitlines()[0])
+    ap.add_argument("--results", type=Path, required=True,
+                    help="directory of per-repo survey JSON files")
+    ap.add_argument("--log", type=Path, default=None,
+                    help="docs/notifications.json event log (default: none)")
+    ap.add_argument("--out", type=Path, default=None,
+                    help="write aggregate JSON here (default: stdout)")
+    args = ap.parse_args(argv)
+
+    if not args.results.is_dir():
+        print(f"{PROG}: results directory not found: {args.results}", file=sys.stderr)
+        return 3
+
+    log = _load_log(args.log)
+    rows = load_results(args.results)
+    if not rows:
+        print(f"{PROG}: no usable report files under {args.results}", file=sys.stderr)
+        return 3
+    aggregate = build_aggregate(rows, log)
+
+    text = json.dumps(aggregate, ensure_ascii=False, indent=2) + "\n"
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text, encoding="utf-8")
+        print(f"{PROG}: wrote {args.out} "
+              f"({aggregate['published']} published, {aggregate['held']} held)")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

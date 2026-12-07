@@ -70,6 +70,21 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 
 敢公开误伤率的工具，比不敢的可靠：这 8 仓误伤对应的扫描器缺口（占位域/回环豁免、命名空间常量、BASE 变量回填、vendored 产物归级、测试脚本识别）已列入 Roadmap 改进项。
 
+<!-- notifications:start -->
+## 仓主通知状态
+
+扫描命中经人工复核后，坐实或披露粒度类结论先开 issue 通知仓主，
+默认 7 天窗口；窗口内逐仓处理，沉默不扣押其他仓的发布。
+事件日志 append-only：撤回也留记录（带原因），证据只认 issue/PR 链接、
+邮件 Message-ID、commit SHA 三种。日志：`docs/notifications.json`，
+本表由 `skills/dsh-skill-link-sentinel/scripts/render_notifications.py` 渲染。
+
+| 仓库 | 结论类型 | 状态 | 证据 | 通知时间 | 窗口至 |
+| --- | --- | --- | --- | --- | --- |
+| GeekRicardo/claude-in-dsh | disclosure-granularity | 窗口中 | [issue](https://github.com/GeekRicardo/claude-in-dsh/issues/1) | 2026-12-07 | 2026-12-14 |
+
+<!-- notifications:end -->
+
 ---
 
 ## 它检测什么
@@ -369,7 +384,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 84 个用例，从仓库根运行
+python tests.py          # 98 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、五态披露判定（explicit 配对 / mention 上溯 / 否定降级 / 裸域陷阱 / PSL 断桥）、端到端全流程。
@@ -399,7 +414,7 @@ skills/dsh-skill-link-sentinel/
   data/l2_hosts.json          外挂 L2 主机表（形状镜像内建表，内建权威）
   data/public_suffixes.json   外挂公共后缀表（共享托管的注册人分界，内建权威）
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      84 用例
+tests.py                      98 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。

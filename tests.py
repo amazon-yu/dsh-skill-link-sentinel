@@ -1712,6 +1712,144 @@ def t74_broken_l2_hosts_file_aborts_the_scan_loudly():
         assert any("nope.json" in w for w in rep["summary"]["warnings"]), rep["summary"]["warnings"]
 
 
+# ----------------------------------------------------- notification window ----
+def _load_scripts_module(name: str):
+    """Import scripts/<name>.py by path (scripts/ is not a package)."""
+    import importlib.util
+    path = SKILL_ROOT / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _write_result(results: Path, name: str, verdict: str, egress_verdict: str) -> None:
+    doc = {
+        "meta": {"name": name.replace("/", "__"), "source": f"https://github.com/{name}"},
+        "report": {
+            "verdict": verdict,
+            "findings": [],
+            "egress": {"verdict": egress_verdict, "findings": [],
+                       "metrics": {"undeclared_hosts": []}},
+        },
+    }
+    (results / f"{name.replace('/', '__')}.json").write_text(
+        json.dumps(doc), encoding="utf-8")
+
+
+def _write_log(tmp: Path, repo: str, ends: str) -> Path:
+    log = {"schema": 1, "window_days": 7, "events": [{
+        "repo": repo, "action": "notified", "kind": "disclosure-granularity",
+        "at": ends, "evidence": f"https://github.com/{repo}/issues/1",
+        "note": "advisory"}]}
+    p = tmp / "notifications.json"
+    p.write_text(json.dumps(log), encoding="utf-8")
+    return p
+
+
+@test
+def t75_export_holds_repos_inside_the_notification_window():
+    """R7-6: the publish gate holds windowed repos, keeps the count balanced.
+
+    A repo with an open owner-notification window must appear in the
+    aggregate as a pending-notification placeholder — not silently vanish
+    and not publish early. scanned == published + held must stay true,
+    otherwise the aggregate and the raw results drift apart.
+    """
+    export = _load_scripts_module("export_census")
+    with tempfile.TemporaryDirectory() as td:
+        results = Path(td) / "results"
+        results.mkdir()
+        _write_result(results, "Acme/alpha", "clean", "no-egress")
+        _write_result(results, "Acme/beta", "egress", "undeclared-egress")
+        _write_result(results, "Acme/gamma", "unresolved", "unknown-incomplete")
+        # window open until far future -> held
+        log = _write_log(Path(td), "Acme/beta", "2099-01-01T00:00:00Z")
+        agg = export.build_aggregate(export.load_results(results),
+                                     json.loads(log.read_text(encoding="utf-8")))
+        eq(agg["scanned"], 3)
+        eq(agg["published"], 2)
+        eq(agg["held"], 1)
+        eq([r["repo"] for r in agg["pending_notification"]], ["Acme/beta"])
+        eq(agg["pending_notification"][0]["status"], "pending-notification")
+        eq(agg["verdict_distribution"], {"clean": 1, "unresolved": 1})
+        eq(agg["egress_distribution"], {"no-egress": 1, "unknown-incomplete": 1})
+        # a closed window publishes the repo again
+        log2 = _write_log(Path(td), "Acme/beta", "2001-01-01T00:00:00Z")
+        agg2 = export.build_aggregate(export.load_results(results),
+                                      json.loads(log2.read_text(encoding="utf-8")))
+        eq(agg2["held"], 0)
+        eq(agg2["published"], 3)
+
+
+@test
+def t76_export_skips_clone_failure_stubs_and_tree_files():
+    """NO-REPORT stubs (clone failures) and __tree__ dumps are not repos.
+
+    They must neither count toward scanned nor crash the export — the
+    aggregate reconciles against scanned repos only.
+    """
+    export = _load_scripts_module("export_census")
+    with tempfile.TemporaryDirectory() as td:
+        results = Path(td) / "results"
+        results.mkdir()
+        _write_result(results, "Acme/alpha", "clean", "no-egress")
+        stub = {"meta": {"name": "Dead/repo"}, "error": "clone failed"}
+        (results / "Dead__repo.json").write_text(json.dumps(stub), encoding="utf-8")
+        (results / "Geek__tree__x.json").write_text("{}", encoding="utf-8")
+        rows = export.load_results(results)
+        eq(len(rows), 1)
+        agg = export.build_aggregate(rows, {})
+        eq(agg["scanned"], 1)
+        eq(agg["published"], 1)
+
+
+@test
+def t77_render_notifications_validates_log_and_round_trips_readme():
+    """The renderer folds the append-only log into one row per repo and
+    refuses a malformed log or a missing README marker pair."""
+    rn = _load_scripts_module("render_notifications")
+    # validation: bad action, bad repo, bad evidence all surface
+    errors = rn._validate({"schema": 1, "window_days": 7, "events": [
+        {"repo": "a/b", "action": "nonsense", "at": "2026-01-01T00:00:00Z",
+         "evidence": "https://github.com/a/b/issues/1"},
+        {"repo": "no-slash", "action": "notified", "at": "2026-01-01T00:00:00Z",
+         "evidence": "https://github.com/a/b/issues/1"},
+        {"repo": "a/b", "action": "notified", "at": "2026-01-01T00:00:00Z",
+         "evidence": "trust me bro"},
+    ]})
+    eq(len(errors), 3)
+    # fold: notified then responded closes the window
+    states = rn.repo_states({"schema": 1, "window_days": 7, "events": [
+        {"repo": "a/b", "action": "notified", "kind": "disclosure-granularity",
+         "at": "2026-01-01T00:00:00Z", "evidence": "https://github.com/a/b/issues/1"},
+        {"repo": "a/b", "action": "responded", "at": "2026-01-02T00:00:00Z",
+         "evidence": "https://github.com/a/b/pull/2"},
+    ]}, now=rn._parse_ts("2026-01-03T00:00:00Z"))
+    eq(len(states), 1)
+    eq(states[0]["status"], "已回应")
+    eq(states[0]["open"], False)
+    # table round-trip keeps markers
+    block = rn.render_table(states)
+    assert block.startswith(rn.START) and block.endswith(rn.END), block
+    assert "| a/b |" in block
+    # main() rejects a log whose evidence is not one of the three kinds
+    with tempfile.TemporaryDirectory() as td:
+        bad_log = Path(td) / "notifications.json"
+        bad_log.write_text(json.dumps(
+            {"schema": 1, "window_days": 7, "events": [
+                {"repo": "a/b", "action": "notified", "at": "2026-01-01T00:00:00Z",
+                 "evidence": "trust me bro"}]}), encoding="utf-8")
+        readme = Path(td) / "README.md"
+        readme.write_text(f"{rn.START}\n{rn.END}", encoding="utf-8")
+        old_log, old_readme = rn.LOG_PATH, rn.README_PATH
+        rn.LOG_PATH, rn.README_PATH = bad_log, readme
+        try:
+            eq(rn.main([]), 3)
+        finally:
+            rn.LOG_PATH, rn.README_PATH = old_log, old_readme
+
+
 # ---------------------------------------------------------------- runner ----
 def run(verbose: bool = False) -> int:
     failures = []
