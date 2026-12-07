@@ -87,7 +87,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py [root]
     --audit-egress           静态审计代码有没有偷偷把数据发出去
     --max-requests N         短链请求总预算，默认 60
     --per-host N             单主机请求预算，默认 4
-    --l2-hosts PATH          外挂 L2 主机表，覆盖内建表
+    --l2-hosts PATH          外挂 L2 主机表，并入内建表（只增不减）；文件读不了或格式错时扫描直接报错退出（exit 3）
     --self-exclude           扫描自带本工具的仓库时，跳过工具自身的 skill 目录
     --quiet                  只打印汇总行
     --format {json,text}     输出格式，默认 json（text 是人读视图）

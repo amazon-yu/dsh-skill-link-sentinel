@@ -137,7 +137,6 @@ class DetMetrics:
     excluded_example_domain: int = 0
     excluded_image_url: int = 0
     signals_after_exclusion: int = 0
-    files_outside_skill_root: int = 0
     commission_param_count: int = 0
     commission_hit_urls: int = 0
     context_param_count: int = 0
@@ -172,3 +171,6 @@ class Metrics:
     network_enabled: bool = False
     findings_by_grade: Tuple[Tuple[str, int], ...] = ()
     scan_errors: int = 0
+    # Fatal configuration problems found before any file was read (e.g. an
+    # --l2-hosts file that could not be loaded). Non-empty means exit code 3.
+    warnings: Tuple[str, ...] = ()

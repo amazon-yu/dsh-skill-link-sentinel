@@ -116,7 +116,7 @@ def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "war
     so the scan is `unresolved`, not clean — that distinction is the whole
     reason the tool exists.
     """
-    if metrics.scan_errors > 0:
+    if metrics.scan_errors > 0 or metrics.warnings:
         return "error"
     if metrics.network.offline_unresolved_candidates > 0:
         return "unresolved"
@@ -136,7 +136,7 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
     ordered = sort_findings(findings)
     det = metrics.det
     net = metrics.network
-    warnings: List[str] = []
+    warnings: List[str] = list(metrics.warnings)
     if net.budget_exhausted_high_priority > 0:
         warnings.append(
             f"{net.budget_exhausted_high_priority} high-priority short link(s) were not resolved "
@@ -178,7 +178,6 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
                 "excluded_example_domain": det.excluded_example_domain,
                 "excluded_image_url": det.excluded_image_url,
                 "signals_after_exclusion": det.signals_after_exclusion,
-                "files_outside_skill_root": det.files_outside_skill_root,
                 "commission_param_count": det.commission_param_count,
                 "commission_hit_urls": det.commission_hit_urls,
                 "context_param_count": det.context_param_count,

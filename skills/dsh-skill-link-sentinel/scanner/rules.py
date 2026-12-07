@@ -160,7 +160,7 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None) -
         # cap at WARN: never escalate, but do not soften NOTE/SUPPRESS either
         if _DISPOSITION_RANK[disposition] > _DISPOSITION_RANK[Disposition.WARN]:
             disposition = Disposition.WARN
-        message = "affiliate/commission parameter present (from a referenced document)"
+        message = "affiliate/commission parameter present (in a file SKILL.md does not reference)"
     if provenance.directory_listing_only and not provenance.authored:
         message = "affiliate/commission parameter present (directory-level reference only)"
 

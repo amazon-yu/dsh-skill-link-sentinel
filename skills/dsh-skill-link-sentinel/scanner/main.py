@@ -47,18 +47,6 @@ _MAX_BYTES = 2 * 1024 * 1024
 _MAX_FILES = 20_000  # walk cap: report the skip count rather than scan unbounded trees
 
 
-def _self_dir(root: Path) -> Optional[Path]:
-    """This tool's own bundled skill directory.
-
-    Identified by name AND a sibling scanner/ package, because a directory that
-    merely shares the name is not ours and must still be scanned.
-    """
-    for cand in sorted(root.rglob("dsh-skill-link-sentinel")):
-        if cand.is_dir() and (cand / "scanner").is_dir():
-            return cand
-    return None
-
-
 def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int, int]:
     """Collect candidate text files, capped at `_MAX_FILES`.
 
@@ -107,7 +95,12 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
         return [], Metrics(det=DetMetrics(), network=NetworkMetrics(), network_enabled=allow_follow,
                            findings_by_grade={}, scan_errors=1)
 
-    l2_hosts, _meta = load_l2_hosts(l2_path)
+    l2_hosts, l2_meta = load_l2_hosts(l2_path)
+    if l2_meta.get("error"):
+        # A broken external table must not pass silently: the user asked for
+        # these hosts, and scanning without them under-reports monetised links.
+        return [], Metrics(det=DetMetrics(), network=NetworkMetrics(), network_enabled=allow_follow,
+                           findings_by_grade={}, scan_errors=1, warnings=[l2_meta["error"]])
     index = build_skill_index(root)
     det = DetMetrics()
     net = NetworkMetrics()
@@ -203,7 +196,9 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
             sig = item[-1]
             if sig.tier is Tier.L2 and budget.remaining <= 0:
                 net.budget_exhausted_high_priority += 1
-                sig = _mark_unresolved_high(sig)
+                # No synthetic marker: the L2 tier itself is what makes the
+                # queue position high-priority, and resolved_map=None already
+                # feeds make_finding's unresolved path.
                 resolved_map[id(sig)] = None
                 continue
             if budget.remaining <= 0:
@@ -253,11 +248,6 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
     return findings, metrics
 
 
-def _mark_unresolved_high(sig: LinkSignal) -> LinkSignal:
-    # keep the tier: the queue position is what makes it high priority
-    return sig
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="dsh-skill-link-sentinel",
@@ -274,7 +264,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="enable network short-link resolution (default: off)")
     p.add_argument("--max-requests", type=int, default=60, help="total budget for short-link requests")
     p.add_argument("--per-host", type=int, default=4, help="per-host budget for short-link requests")
-    p.add_argument("--l2-hosts", default=None, help="path to l2_hosts.json override")
+    p.add_argument("--l2-hosts", default=None,
+                   help="path to an extra l2_hosts.json; its hosts are merged over the built-in "
+                        "list (never replacing it); an unreadable or malformed file aborts the "
+                        "scan with exit code 3")
     p.add_argument("--self-exclude", action="store_true", dest="self_exclude",
                    help="skip this tool's own skill directory (name + a scanner/ subdir), so its demo links "
                         "in SKILL.md are not reported against the repo that ships it")
@@ -347,9 +340,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     code = exit_code_for(findings, fail_on=args.fail_on,
                          # A scan that could not finish is not a clean scan,
                          # whichever audit tripped: the link audit's read
-                         # errors or the egress audit's unreadable files both
-                         # mean part of the tree was never inspected.
+                         # errors, the egress audit's unreadable files, or a
+                         # fatal configuration problem (--l2-hosts) all mean
+                         # part of the tree was never inspected.
                          scan_error=(metrics.scan_errors > 0
+                                     or bool(metrics.warnings)
                                      or (egress is not None and egress.metrics.scan_errors > 0)),
                          egress=egress)
     return code

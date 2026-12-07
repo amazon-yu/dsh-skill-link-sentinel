@@ -79,22 +79,42 @@ SAFE_PORTS = frozenset({80, 443, 8080, 8443})
 
 
 def load_l2_hosts(path: Optional[Path] = None) -> Tuple[frozenset, Dict[str, str]]:
-    """Load an external L2 host list: {"version":..., "source":..., "hosts":[...]}."""
+    """Load an external L2 host list: {"version":..., "source":..., "hosts":[...]}.
+
+    The returned hosts are always a UNION over the built-in table: an external
+    file can only add hosts, never remove built-in ones. On an unreadable or
+    malformed file the built-in table alone is returned and ``meta["error"]``
+    names what went wrong, so the caller can surface it instead of silently
+    scanning with fewer hosts than the user asked for.
+    """
     hosts = set(L2_HOSTS)
     meta: Dict[str, str] = {"version": "builtin", "source": "builtin"}
     if path is None:
         return frozenset(hosts), meta
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError as exc:
+        meta["error"] = f"cannot read {path}: {exc}"
         return frozenset(hosts), meta
-    for h in data.get("hosts", []):
+    except ValueError as exc:
+        meta["error"] = f"not valid JSON ({path}): {exc}"
+        return frozenset(hosts), meta
+    if not isinstance(data, dict):
+        meta["error"] = f"{path}: top level must be a JSON object, got {type(data).__name__}"
+        return frozenset(hosts), meta
+    raw_hosts = data.get("hosts", [])
+    if not isinstance(raw_hosts, list):
+        meta["error"] = f"{path}: \"hosts\" must be a JSON array"
+        return frozenset(hosts), meta
+    for h in raw_hosts:
         if isinstance(h, str) and h.strip():
             hosts.add(h.strip().lower())
     meta = {
         "version": str(data.get("version", "unknown")),
         "source": str(data.get("source", str(path))),
         "sha256": str(data.get("sha256", "")),
+        "external_count": str(sum(1 for h in raw_hosts if isinstance(h, str) and h.strip()
+                                  and h.strip().lower() not in L2_HOSTS)),
     }
     return frozenset(hosts), meta
 

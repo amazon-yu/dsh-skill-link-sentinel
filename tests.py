@@ -406,7 +406,7 @@ def t29_vendored_caps_disposition_but_not_grade():
     eq(f.grade, Grade.A)
     eq(f.severity, Severity.HIGH)
     eq(f.disposition, Disposition.WARN, "vendored must cap at warn")
-    assert "referenced document" in f.message
+    assert "does not reference" in f.message
 
 
 @test
