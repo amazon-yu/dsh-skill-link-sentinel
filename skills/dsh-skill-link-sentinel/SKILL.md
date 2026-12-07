@@ -90,7 +90,7 @@ Every JSON report carries a single word that answers *"can I trust this run?"*:
 | `monetised` | A finding reached the `--fail-on` gate |
 | `unresolved` | Shortlink destinations were never inspected (offline) — **not** a clean result |
 | `egress` | The link scan is fine, but `--audit-egress` found code that sends data out with no matching disclosure |
-| `error` | The scan itself failed |
+| `error` | The scan itself failed, including an incomplete egress audit (`scan_errors`, e.g. `--walk` past the 20k-file cap) |
 
 `unresolved` outranks `notes`: an unaudited link is a gap in the evidence, not
 a low-severity finding. When you see it, rerun with `--resolve-shortlinks`.
@@ -127,6 +127,7 @@ The `egress.verdict` field is deliberately separate from `verdict`:
 | `no-egress` | No sink paired with local data anywhere in the tree |
 | `declared-egress` | Sinks exist, and every host they reach is named in the repo's own prose |
 | `undeclared-egress` | At least one host is contacted in code but named nowhere — this is the finding |
+| `unknown-incomplete` | The audit did not cover the whole tree (`--walk` past the 20k-file cap, unreadable files) — `scan_errors` > 0, **not** a clean result |
 
 `declared` is the stricter, more useful bar: it does **not** soften because the
 README says "this tool uses the network". It asks whether the prose names the
@@ -143,7 +144,9 @@ so a finding can be argued with rather than believed.
 
 Egress findings do not raise the exit code past `1`, and they never fire the
 `--fail-on` gate — that gate belongs to monetised links. A repo can exit `1`
-for undeclared egress while `summary.findings` is `0`.
+for undeclared egress while `summary.findings` is `0`. An *incomplete* audit
+(`scan_errors` > 0) is different: it exits `3` with top-level verdict `error`,
+because a partial audit must never read as a clean bill of health.
 
 ## How to read the report
 
