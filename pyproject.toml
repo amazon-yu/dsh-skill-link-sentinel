@@ -26,5 +26,11 @@ packages = ["scanner"]
 # severity-map.json / registered-domains.json are imported at module load
 # (egress.py) and the loader hard-fails on a missing table, so they must ship
 # in the wheel next to scanner/ (../data relative to the package).
+# exemptions.json is the built-in exemption table (exemptions.py): the scanner
+# degrades to verdict=error when it is unreadable, so it ships too.
 [tool.setuptools.package-data]
-scanner = ["../data/severity-map.json", "../data/registered-domains.json"]
+scanner = [
+    "../data/severity-map.json",
+    "../data/registered-domains.json",
+    "../data/exemptions.json",
+]
