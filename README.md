@@ -306,7 +306,7 @@ skills/dsh-skill-link-sentinel/
   scanner/
     __init__.py               只导出类型与版本号
     __main__.py               python -m scanner 入口（需该目录在 sys.path 上）
-    types.py                  纯数据结构，零依赖（其他模块都依赖它）
+    models.py                 纯数据结构，零依赖（其他模块都依赖它）
     extract.py                URL 提取 + 全部本地排除规则
     params.py                 三层参数表 + 逐 URL 分类器
     shortlink.py              短链 tier 判定、优先级队列、SSRF 预检、解析
@@ -316,9 +316,9 @@ skills/dsh-skill-link-sentinel/
     main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
   data/l2_hosts.json          外挂 L2 主机表
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      73 用例
+tests.py                      75 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。
 
-> 别直接执行 `scanner/main.py` 这个文件：它的目录里有 `types.py`，以脚本方式启动会把 `scanner/` 放上 `sys.path[0]`，包内 `types.py` 会遮蔽标准库的 `types` 模块（Python 3.13+ 直接 import 炸）。永远走 `scripts/run.*`、`python -m scanner`（cwd 在 skill 根目录时）或 pip 装出来的 console script。
+> 别直接执行 `scanner/main.py` 这个文件：以脚本方式启动会把 `scanner/` 放上 `sys.path[0]`，包内模块可能与标准库同名冲突（`types.py` 曾因此遮蔽标准库的 `types`，已改名 `models.py`）。永远走 `scripts/run.*`、`python -m scanner`（cwd 在 skill 根目录时）或 pip 装出来的 console script。

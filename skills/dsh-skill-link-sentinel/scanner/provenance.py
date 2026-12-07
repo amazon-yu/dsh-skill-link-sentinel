@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .types import LinkSignal, Provenance
+from .models import LinkSignal, Provenance
 
 _MD_LINK = re.compile(r"\[[^\]]*\]\(\s*([^)\s]+)\s*\)")
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")

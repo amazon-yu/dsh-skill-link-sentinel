@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from .params import classify_params, split_url
-from .types import Param, ParamClass, Tier
+from .models import Param, ParamClass, Tier
 
 # --- L1: generic shorteners -------------------------------------------------
 L1_HOSTS = frozenset(
@@ -353,7 +353,7 @@ def resolve_shortlink(
     timeout: float = 5.0,
 ) -> Tuple[object, Budget]:
     """One-hop resolution with SSRF checks on every hop. Never raises."""
-    from .types import ResolveResult
+    from .models import ResolveResult
 
     host, path, query = split_url(url)
     allowed, reason = ssrf_precheck(url)

@@ -32,7 +32,7 @@ from .shortlink import (
     ssrf_precheck,
     unwrap_nested,
 )
-from .types import (
+from .models import (
     DetMetrics,
     Finding,
     LinkSignal,
@@ -202,7 +202,7 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
             ok, reason = ssrf_precheck(sig.url)
             if not ok:
                 net.ssrf_blocked_count += 1
-                from .types import ResolveResult
+                from .models import ResolveResult
                 resolved_map[id(sig)] = ResolveResult(original_url=sig.url, status="ssrf_blocked", ssrf_blocked=True)
                 continue
             net.shortlink_attempted += 1

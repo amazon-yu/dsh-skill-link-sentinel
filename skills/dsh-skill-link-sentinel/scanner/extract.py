@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Tuple
 
-from .types import LinkSignal
+from .models import LinkSignal
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'`\]\)\|]+", re.IGNORECASE)
 

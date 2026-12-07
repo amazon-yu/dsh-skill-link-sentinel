@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .rules import disposition_for
-from .types import Disposition, Grade, Severity
+from .models import Disposition, Grade, Severity
 from .walk import collect as walk_collect, MAX_WALK_FILES
 
 # --------------------------------------------------------------------------

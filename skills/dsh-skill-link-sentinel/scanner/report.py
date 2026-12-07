@@ -12,7 +12,7 @@ from typing import Dict, Iterable, List, Optional
 
 from .egress import EgressResult, egress_findings_to_dict
 from .rules import sort_findings
-from .types import Disposition, Finding, Grade, Metrics
+from .models import Disposition, Finding, Grade, Metrics
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1

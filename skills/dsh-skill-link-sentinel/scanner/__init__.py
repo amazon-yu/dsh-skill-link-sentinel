@@ -5,7 +5,7 @@ import graph stays acyclic and testable module by module.
 """
 from __future__ import annotations
 
-from .types import (  # noqa: F401
+from .models import (  # noqa: F401
     Disposition,
     EvidenceStrength,
     Finding,

@@ -26,7 +26,7 @@ if str(SKILL_ROOT) not in sys.path:
 from scanner import main as cli  # noqa: E402
 from scanner import __version__ as VERSION  # noqa: E402
 from scanner import egress  # noqa: E402
-from scanner.types import Disposition, Grade, Severity  # noqa: E402
+from scanner.models import Disposition, Grade, Severity  # noqa: E402
 from scanner.extract import (  # noqa: E402
     extract_links,
     is_example_domain,
@@ -67,7 +67,7 @@ from scanner.shortlink import (  # noqa: E402
     ssrf_precheck,
     unwrap_nested,
 )
-from scanner.types import (  # noqa: E402
+from scanner.models import (  # noqa: E402
     DetMetrics,
     Disposition,
     Grade,

@@ -17,7 +17,7 @@ import re
 from typing import Iterable, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
-from .types import EvidenceStrength, Param, ParamClass
+from .models import EvidenceStrength, Param, ParamClass
 
 # --- layer 1: attribution ---------------------------------------------------
 _ATTRIBUTION_PREFIX = ("utm_",)

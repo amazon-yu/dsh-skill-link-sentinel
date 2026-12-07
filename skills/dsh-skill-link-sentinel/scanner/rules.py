@@ -14,7 +14,7 @@ from dataclasses import replace
 from urllib.parse import parse_qsl, urlsplit
 
 from .params import classify_params, is_numeric_id, split_url, value_hits_affiliate
-from .types import (
+from .models import (
     Disposition,
     EvidenceStrength,
     Finding,
