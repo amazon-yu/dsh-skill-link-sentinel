@@ -55,6 +55,10 @@ Useful flags:
 --l2-hosts custom.json    # swap the curated monetised-host table
 --self-exclude            # skip this tool's own bundled skill dir when scanning a repo that ships it
 --quiet                   # suppress per-finding lines, keep the summary
+--format text             # human-readable badge + findings table (json is the default)
+--top 20                  # cap the text findings table
+--summary                 # one line: sentinel: verdict (N links, M monetised, egress=X)
+--no-color                # disable ANSI colours in text mode
 ```
 
 ## Exit codes
