@@ -16,6 +16,7 @@
     "supply-chain",
     "egress",
     "telemetry",
-    "privacy"
+    "privacy",
+    "file-upload"
   ]
 }

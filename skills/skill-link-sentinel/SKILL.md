@@ -1,12 +1,16 @@
 ---
 name: skill-link-sentinel
-description: Audit a skill repository before installing or trusting it — finds affiliate links and commission shortlinks that pay whoever shipped the skill, and separates them from harmless UTM campaign noise. Use when the user asks whether a skill/SKILL.md repo is safe, asks who profits from its links, asks to vet third-party skills, or wants a link audit of a repo they downloaded.
+description: Audit a skill repository before installing or trusting it — finds affiliate links and commission shortlinks that pay whoever shipped the skill, separates them from harmless UTM campaign noise, and with --audit-egress statically checks whether the code quietly ships local files or telemetry out. Use when the user asks whether a skill/SKILL.md repo is safe, asks who profits from its links, asks whether a plugin phones home or uploads their files, asks to vet third-party skills, or wants a link audit of a repo they downloaded.
 ---
 
 # Skill Link Sentinel
 
-Answers one question: **does this skill's author get paid when you click its links?**
-Not "does it have links" — a skill with links is normal. The question is whether
+Answers two questions, because trusts fail in two different ways:
+
+1. **Does this skill's author get paid when you click its links?**
+2. **Does this skill read your files and send them somewhere?** (`--audit-egress`)
+
+On question 1: not "does it have links" — a skill with links is normal. The question is whether
 money moves, to whom, and whether the file claiming to be documentation is
 actually a monetisation surface.
 
