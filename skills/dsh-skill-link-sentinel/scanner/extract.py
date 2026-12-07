@@ -33,11 +33,26 @@ _NESTED_RE = re.compile(
 _ANY_LINK_RE = re.compile(r"!?\[([^\]]*)\]\(\s*([^)\s]+)\s*\)", re.IGNORECASE)
 _AUTOLINK_RE = re.compile(r"<(https?://[^\s>]+)>", re.IGNORECASE)
 
-_FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _INDENT_RE = re.compile(r"^(?:\t| {4,})\S")
 # Paired single backticks on one line: `like this`. A lone/unpaired backtick is
 # left alone, because masking it would swallow the rest of the line.
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+# Code-block two-tier handling (M3): a URL inside a *shell-ish* fence is
+# plausibly executed, not merely mentioned — those escalate instead of
+# vanishing. A URL inside any other code context stays filtered, but is
+# counted separately so the report can show what was filtered and why.
+_EXEC_FENCE_LANGS = frozenset({
+    "bash", "sh", "shell", "zsh", "console", "terminal",
+    "cmd", "batch", "bat", "powershell", "pwsh", "ps", "ps1",
+})
+# An executable-context URL only escalates when an install/fetch verb sits on
+# the same line or an adjacent line inside the same block; a bare URL list in
+# a bash fence stays a mention.
+_EXEC_VERB_RE = re.compile(
+    r"(?i)\b(curl|wget|iwr|invoke-webrequest|npm (?:i|install)|pip install|git clone)\b"
+)
 
 _PLACEHOLDER_PATTERNS = (
     re.compile(r"(?i)your[_-]?(id|key|code|token|aff|affiliate)\b"),
@@ -101,26 +116,40 @@ def split_image_links(raw: str) -> Tuple[Optional[str], Optional[str]]:
     return m.group("href"), m.group("img")
 
 
-def strip_code_spans(text: str) -> Tuple[str, List[Tuple[int, int]]]:
-    """Blank out fenced and indented code blocks, keeping char offsets stable."""
+def strip_code_spans(
+    text: str,
+) -> Tuple[str, List[Tuple[int, int]], List[dict]]:
+    """Blank out fenced and indented code blocks, keeping char offsets stable.
+
+    Returns the masked text, the blanked (start, end) spans, and per-span
+    metadata so callers can tell an executable block from a mere mention:
+    ``{"start", "end", "kind", "lang"}`` with kind in ``fenced``/``indented``/
+    ``inline``. Char offsets are stable across the whole masked string.
+    """
     chars = list(text)
     removed: List[Tuple[int, int]] = []
+    spans: List[dict] = []
 
     lines = text.splitlines(keepends=True)
     offset = 0
     in_fence = False
     fence_start = 0
+    fence_lang = ""
     for line in lines:
         start, end = offset, offset + len(line)
         offset = end
         stripped = line.strip()
-        if _FENCE_RE.match(line):
+        fm = _FENCE_RE.match(line)
+        if fm:
             if not in_fence:
                 in_fence = True
                 fence_start = start
+                fence_lang = (fm.group(2) or "").strip().lower()
             else:
                 in_fence = False
                 removed.append((fence_start, end))
+                spans.append({"start": fence_start, "end": end,
+                              "kind": "fenced", "lang": fence_lang})
                 for i in range(fence_start, end):
                     if chars[i] != "\n":
                         chars[i] = " "
@@ -135,8 +164,12 @@ def strip_code_spans(text: str) -> Tuple[str, List[Tuple[int, int]]]:
                 if i < len(chars) and chars[i] != "\n":
                     chars[i] = " "
             removed.append((start, end))
+            spans.append({"start": start, "end": end,
+                          "kind": "indented", "lang": ""})
     if in_fence:
         removed.append((fence_start, len(text)))
+        spans.append({"start": fence_start, "end": len(text),
+                      "kind": "fenced", "lang": fence_lang})
 
     # Inline code spans survive the block pass, so mask them afterwards. This
     # runs on the block-masked string, and only touches surviving backticks.
@@ -144,11 +177,23 @@ def strip_code_spans(text: str) -> Tuple[str, List[Tuple[int, int]]]:
     for m in _INLINE_CODE_RE.finditer(masked):
         a, b = m.start(), m.end()
         removed.append((a, b))
+        spans.append({"start": a, "end": b, "kind": "inline", "lang": ""})
         for i in range(a, b):
             if chars[i] != "\n":
                 chars[i] = " "
 
-    return "".join(chars), removed
+    return "".join(chars), removed, spans
+
+
+def _span_is_executable(text: str, span: dict) -> bool:
+    """A fenced block counts as executable when it is shell-ish (or has no
+    language tag at all — an unlabeled fence is conservatively treated as a
+    command block, since that is the most common way docs hide paste-me
+    lines). Indented and inline spans are mentions by construction."""
+    if span["kind"] != "fenced":
+        return False
+    lang = span["lang"]
+    return lang in _EXEC_FENCE_LANGS or lang == ""
 
 
 def strip_image_targets(text: str) -> str:
@@ -194,6 +239,8 @@ def extract_links(text: str, source_file: str) -> Tuple[Tuple[LinkSignal, ...], 
     counters = {
         "candidates_raw": 0,
         "excluded_code_block": 0,
+        "excluded_code_executable": 0,
+        "excluded_code_mention": 0,
         "excluded_placeholder": 0,
         "excluded_example_domain": 0,
         "excluded_image_url": 0,
@@ -201,13 +248,35 @@ def extract_links(text: str, source_file: str) -> Tuple[Tuple[LinkSignal, ...], 
 
     # Blank out code first so offsets stay stable, then classify against the
     # *raw* text: exclusion 1 must still count URLs that live in code blocks.
-    clean, code_spans = strip_code_spans(text)
+    clean, code_spans, code_meta = strip_code_spans(text)
     classified = strip_image_targets(clean)
 
     code_mask = bytearray(len(text))
     for a, b in code_spans:
         for i in range(max(0, a), min(len(text), b)):
             code_mask[i] = 1
+
+    # Executable spans: URL positions inside them may escalate instead of
+    # vanishing. The verb check runs on the masked segment *within the span*
+    # so URLs and prose outside the block can never satisfy the adjacency
+    # test. A URL line ±1 line from an install/fetch verb is "exec"; every
+    # other code position is a "mention".
+    exec_spans = [s for s in code_meta if _span_is_executable(text, s)]
+
+    def _exec_kind(pos: int) -> Optional[str]:
+        line_no = text.count("\n", 0, pos) + 1
+        for span in exec_spans:
+            if not (span["start"] <= pos < span["end"]):
+                continue
+            seg = text[span["start"]:span["end"]]
+            verb_lines = {
+                text.count("\n", 0, m.start() + span["start"]) + 1
+                for m in _EXEC_VERB_RE.finditer(seg)
+            }
+            if any(abs(vl - line_no) <= 1 for vl in verb_lines):
+                return "exec"
+            return "mention"
+        return None
 
     seen = set()
     signals: List[LinkSignal] = []
@@ -227,6 +296,28 @@ def extract_links(text: str, source_file: str) -> Tuple[Tuple[LinkSignal, ...], 
         in_code = bool(code_mask[pos]) if pos < len(code_mask) else False
         if in_code:
             counters["excluded_code_block"] += 1
+            exec_kind = _exec_kind(pos)
+            if exec_kind == "exec":
+                # Tier-1 (M3): a URL in a shell-ish fence, on or next to an
+                # install/fetch verb line, plausibly gets executed. Escalate
+                # instead of vanishing — Grade B / HIGH / WARN via rules.
+                counters["excluded_code_executable"] += 1
+                signals.append(
+                    LinkSignal(
+                        url=url,
+                        host=host,
+                        path=path,
+                        params=(),
+                        source_file=source_file,
+                        line=line,
+                        column=col,
+                        in_code_block=True,
+                        code_exec=True,
+                        context_phrase=_context_phrase(classified, pos, pos + len(url)),
+                    )
+                )
+            else:
+                counters["excluded_code_mention"] += 1
             return
         # `image=True` comes from an `![alt](target)` / badge construct whose
         # target may carry no image extension (`img.shields.io/badge/x-y-z`).
@@ -251,6 +342,7 @@ def extract_links(text: str, source_file: str) -> Tuple[Tuple[LinkSignal, ...], 
                 line=line,
                 column=col,
                 in_code_block=False,
+                code_exec=False,
                 placeholder=False,
                 example_domain=False,
                 image=image,

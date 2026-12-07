@@ -118,6 +118,8 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
             continue
         det.candidates_raw += counters.get("candidates_raw", 0)
         det.excluded_code_block += counters.get("excluded_code_block", 0)
+        det.excluded_code_executable += counters.get("excluded_code_executable", 0)
+        det.excluded_code_mention += counters.get("excluded_code_mention", 0)
         det.excluded_placeholder += counters.get("excluded_placeholder", 0)
         det.excluded_example_domain += counters.get("excluded_example_domain", 0)
         det.excluded_image_url += counters.get("excluded_image_url", 0)
@@ -125,14 +127,15 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
 
         for sig in found:
             in_code = sig.in_code_block or sig.placeholder or sig.example_domain or sig.image
-            if in_code:
+            if in_code and not sig.code_exec:
                 continue
             prov = resolve_provenance(sig, root, index)
             params = classify_params(sig.url)
             sig = LinkSignal(
                 url=sig.url, host=sig.host, path=sig.path, params=params,
                 source_file=sig.source_file, line=sig.line, column=sig.column,
-                in_code_block=sig.in_code_block, placeholder=sig.placeholder,
+                in_code_block=sig.in_code_block, code_exec=sig.code_exec,
+                placeholder=sig.placeholder,
                 example_domain=sig.example_domain, image=sig.image,
                 image_wrapped=sig.image_wrapped, context_phrase=sig.context_phrase,
                 tier=decide_tier(sig.host, sig.path, params, l2_hosts=l2_hosts, query=sig.url.split("?", 1)[1] if "?" in sig.url else ""),

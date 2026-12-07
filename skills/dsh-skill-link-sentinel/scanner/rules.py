@@ -125,6 +125,40 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None) -
     # link in a SKILL.md would be silently dropped.
     host_is_monetised = signal.tier is Tier.L2 and not strong and not hop_params
 
+    # M3 two-tier code handling, tier 1: a URL inside a shell-ish fence with
+    # an install/fetch verb on or beside its line plausibly gets executed by
+    # a reader pasting the block. It must not vanish into the code-block
+    # filter — it becomes a Grade B / HIGH finding (WARN in the matrix), the
+    # same disposition a plain contextual link would draw.
+    if signal.in_code_block and signal.code_exec:
+        grade = Grade.B
+        severity = Severity.HIGH
+        basis = "code_block_executable"
+        provenance = signal.provenance or Provenance()
+        if provenance.vendored:
+            message = "executable code block carries a URL (in a file SKILL.md does not reference)"
+        else:
+            message = "executable code block carries a URL (shell fence + install/fetch command)"
+        return Finding(
+            primary_key=primary_key_of(signal),
+            signal_url=signal.url,
+            host=signal.host,
+            source_file=signal.source_file,
+            line=signal.line,
+            grade=grade,
+            severity=severity,
+            disposition=disposition_for(grade, severity),
+            message=message,
+            severity_basis=basis,
+            matched_params=(),
+            tier=tier_used.value if tier_used else None,
+            tier_upgraded_from=tier_upgraded_from,
+            nested_affiliate=bool(resolved.nested_affiliate) if resolved else False,
+            provenance=provenance,
+            context_downgraded=False,
+            shortlink_resolved_to=final_url,
+        )
+
     if not all_strong and not upgraded_ctx and not host_is_monetised:
         return None
 

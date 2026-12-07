@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 
 class ParamClass(Enum):
@@ -92,6 +92,11 @@ class LinkSignal:
     line: int
     column: int
     in_code_block: bool = False
+    # M3 two-tier code handling: True marks a URL found in a shell-ish fence
+    # beside an install/fetch verb. Such a signal is *escalated* (Grade B /
+    # HIGH / WARN) rather than filtered — it flows through the normal finding
+    # path with in_code_block still set.
+    code_exec: bool = False
     placeholder: bool = False
     example_domain: bool = False
     image: bool = False
@@ -146,6 +151,10 @@ class DetMetrics:
     vendored_hit_count: int = 0
     files_skipped_cap: int = 0  # walk stopped at _MAX_FILES; these candidates were never read
     read_errors: int = 0  # files skipped for size/OSError, visible instead of silent
+    excluded_code_executable: int = 0  # code URLs escalated to findings (M3 tier 1)
+    excluded_code_mention: int = 0  # code URLs filtered as mentions (M3 tier 2)
+    excluded_exempt: int = 0  # URLs on the internal-use exemption list
+    exempt_details: List[dict] = field(default_factory=list)  # per-URL exemption lines
 
 
 @dataclass
