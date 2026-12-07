@@ -158,7 +158,34 @@ _REMOTE_HOST = re.compile(r"https?://([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})"
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0", "::1"}
 _VCS_SKIP = re.compile(r"\.git\b|ignoreDirs|EXCLUDED?_DIRS?|exclude\s*[:=]")
 
-# ---- declaration side: does the repo's own prose mention the destination ----
+# ---- client aliases: names a requests/httpx client hides behind ----
+# `client = requests.Session()` and `import httpx as hx` both put a network
+# client behind a name the sink table cannot recognise. We do not do type
+# inference (Doubao R6 ruling): we record that an aliased client exists and
+# whether its methods were called, so "no-egress" is never printed when an
+# unattributable client was actually exercised.
+_ALIAS_ASSIGN = re.compile(
+    r"\b(\w+)\s*=\s*(?:requests\.(?:Session|session)|httpx\.(?:Async)?Client)\s*\("
+    r"|\basync\s+with\s+(?:requests\.(?:Session|session)|httpx\.(?:Async)?Client)\s*\(\s*\)\s+as\s+(\w+)")
+_ALIAS_IMPORT = re.compile(r"\bimport\s+(?:requests|httpx)\s+as\s+(\w+)")
+_ALIAS_METHOD = re.compile(r"\.(?:get|post|put|delete|patch|head|request)\s*\(")
+
+
+def _collect_aliases(lines: Sequence[str]) -> Tuple[set, set]:
+    """Return (alias names defined, alias names with a method call seen)."""
+    defined: set = set()
+    called: set = set()
+    for raw in lines:
+        for m in _ALIAS_ASSIGN.finditer(raw):
+            defined.add(m.group(1) or m.group(2))
+        for m in _ALIAS_IMPORT.finditer(raw):
+            defined.add(m.group(1))
+    for raw in lines:
+        for name in defined:
+            if re.search(r"(?<![\w.])" + re.escape(name) + r"\s*\.", raw) and \
+                    _ALIAS_METHOD.search(raw):
+                called.add(name)
+    return defined, called
 _DISCLOSURE_HEADING = re.compile(
     r"^\s{0,3}#{1,6}\s*(?:network|networking|data|privacy|telemetry|egress|上传|外发|网络|数据|隐私)",
     re.IGNORECASE | re.MULTILINE)
@@ -346,6 +373,13 @@ class EgressMetrics:
     # outranks "wildcard" because an ancestor match pins the registrable
     # domain more tightly than a "*.host" literal does.
     inferred: str = "none"  # none | subdomain | wildcard
+    # Client-alias tracking (R6). alias_present is true when the tree
+    # constructs a requests/httpx client under a local name; each hit in
+    # static_limitations_hit names the variable ("alias:client") whose
+    # method calls the static audit could not attribute to a client type.
+    # Type inference is out of scope by design — see README "Known limits".
+    alias_present: bool = False
+    static_limitations_hit: Tuple[str, ...] = ()
     # Set when the candidate walk hit the file cap: the audit is truncated,
     # and the note says by how much. Serialised into the report.
     truncated_note: str = ""
@@ -862,6 +896,8 @@ def scan_egress(root: Path, *, skip_self: bool = False,
         return True
 
     files, files_skipped_cap = walk_collect(root, keep=_in_audit, limit=MAX_WALK_FILES)
+    alias_defined: set = set()
+    alias_called: set = set()
     if files_skipped_cap:
         # The audit saw only part of the tree: nobody looked at everything,
         # so "every destination is disclosed" cannot be claimed. The skip
@@ -885,6 +921,12 @@ def scan_egress(root: Path, *, skip_self: bool = False,
         det.tree_walks_found += counters["tree_walks"]
         det.incremental_markers += counters["incremental"]
         hits.extend(file_hits)
+        # Alias bookkeeping (R6): a client hidden behind a local name is
+        # invisible to the sink table, so its existence and exercise must
+        # shape the verdict even when the sink scan comes up empty.
+        a_def, a_call = _collect_aliases(lines)
+        alias_defined |= a_def
+        alias_called |= a_call
 
     by_kind: Dict[str, int] = {}
     findings: List[EgressFinding] = []
@@ -939,6 +981,15 @@ def scan_egress(root: Path, *, skip_self: bool = False,
                     else "wildcard" if any(d.inferred == "wildcard" for d in det.host_disclosures)
                     else "none")
 
+    # Alias tracking (R6). We do not do type inference: the sink table
+    # cannot attribute `client.post(...)` to a network client, so an
+    # exercised alias is exactly the case where "no-egress" would lie.
+    # Defined-but-never-called stays no-egress, with alias_present as the
+    # reviewer's breadcrumb; a called alias with zero attributed findings
+    # degrades to unknown-incomplete and names the variables.
+    det.alias_present = bool(alias_defined)
+    det.static_limitations_hit = tuple(sorted(f"alias:{n}" for n in alias_called))
+
     # Five states. "Declared" splits by how the disclosure was established:
     # explicit — host and outbound verb share a sentence, table row, or list
     # item, or sit three lines apart — versus mention, which only says the
@@ -948,7 +999,13 @@ def scan_egress(root: Path, *, skip_self: bool = False,
     if det.scan_errors > 0 or (findings and not code_hosts):
         verdict = "unknown-incomplete"
     elif not findings:
-        verdict = "no-egress"
+        if det.static_limitations_hit:
+            # An aliased client was actually exercised but nothing was
+            # attributable: silence here would read as "clean", so the
+            # audit honestly degrades to incomplete.
+            verdict = "unknown-incomplete"
+        else:
+            verdict = "no-egress"
     elif not undeclared:
         verdict = "declared-explicit" if disclosed_use else "declared-mention"
     else:

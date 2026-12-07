@@ -139,8 +139,14 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
                     f"but never state what it is used for")
         elif ev == "unknown-incomplete":
             errs = egress.get("metrics", {}).get("scan_errors", 0)
-            body = (f"egress audit incomplete ({errs} unreadable source(s)) — "
-                    f"fix read access and rerun; this is not a clean bill")
+            aliases = egress.get("metrics", {}).get("static_limitations_hit") or []
+            if aliases:
+                body = ("egress audit incomplete: client alias(es) "
+                        f"{', '.join(aliases)} were called, but alias method calls "
+                        f"are not attributed to a client type — read those call sites")
+            else:
+                body = (f"egress audit incomplete ({errs} unreadable source(s)) — "
+                        f"fix read access and rerun; this is not a clean bill")
         else:
             undeclared = ", ".join(egress.get("metrics", {}).get("undeclared_hosts", [])) or "unknown"
             body = (f"code reads local data and sends it to {undeclared}, "
@@ -156,6 +162,11 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
             for f in ef[:top]:
                 out.append(f"  {_sev_tag(f.get('severity', 'info'), color)} "
                            f"{f.get('file', '?')}:{f.get('line', 0)}  {f.get('kind', '')}")
+        # Alias breadcrumb (R6): visible even when the verdict is clean.
+        if egress.get("metrics", {}).get("alias_present") and ev not in ("unknown-incomplete",):
+            n = len(egress.get("metrics", {}).get("static_limitations_hit") or [])
+            out.append(f"  notes: detected client alias(es) in this tree; "
+                       f"type inference not performed — {n} alias method call(s) unattributed")
 
     # Scope reminder: every text render ends by naming what this tool is not,
     # so a declared verdict is never misread as a malware all-clear.

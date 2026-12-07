@@ -242,6 +242,9 @@ def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]
     out["metrics"]["inferred"] = m.inferred
     out["metrics"]["hosts_declared_explicit"] = list(m.hosts_declared_explicit)
     out["metrics"]["hosts_declared_mention"] = list(m.hosts_declared_mention)
+    # Alias tracking (R6): additive fields, see egress.py EgressMetrics.
+    out["metrics"]["alias_present"] = m.alias_present
+    out["metrics"]["static_limitations_hit"] = list(m.static_limitations_hit)
     out["host_disclosures"] = [
         {"host": d.host, "kind": d.kind, "inferred": d.inferred, "negated": d.negated}
         for d in m.host_disclosures
