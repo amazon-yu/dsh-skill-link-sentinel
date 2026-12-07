@@ -227,7 +227,14 @@ def _mark_unresolved_high(sig: LinkSignal) -> LinkSignal:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="dsh-skill-link-sentinel", description="Scan SKILL.md trees for affiliate/commission links")
+    p = argparse.ArgumentParser(
+        prog="dsh-skill-link-sentinel",
+        description="Scan SKILL.md trees for affiliate/commission links",
+        epilog="exit codes: 0 no findings · 1 findings below the gate (also: unresolved "
+               "short links offline, undeclared egress) · 2 gate reached (--fail-on) · "
+               "3 scan error. 'verdict' in the report says whether the result is "
+               "trustworthy: unresolved != clean.",
+    )
     p.add_argument("root", nargs="?", default=".", help="skill root directory (default: .)")
     p.add_argument("--json", dest="json_out", default=None, help="write JSON report to this path")
     p.add_argument("--fail-on", choices=("low", "warn", "block"), default="warn", help="exit gate (default: warn)")

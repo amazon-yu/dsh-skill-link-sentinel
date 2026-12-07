@@ -847,6 +847,23 @@ def t63_skill_md_flags_all_exist_in_argparse():
     assert {"json", "fail-on"} <= real
 
 
+# ------------------------------------------------------- help surface --------
+@test
+def t68_help_epilog_documents_exit_codes():
+    """--help must state all four exit codes so CI authors need not open README."""
+    import io
+    from unittest import mock
+    with mock.patch("sys.stdout", new=io.StringIO()) as fake, \
+            mock.patch("sys.stderr", new=io.StringIO()):
+        try:
+            cli.build_parser().parse_args(["--help"])
+        except SystemExit:
+            pass
+    out = fake.getvalue()
+    for needle in ("exit codes: 0", "1 findings", "2 gate reached", "3 scan error"):
+        assert needle in out, f"--help epilog missing {needle!r}"
+
+
 # ------------------------------------------------------- compact json --------
 @test
 def t66_compact_flag_emits_single_line_json():
