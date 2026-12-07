@@ -49,7 +49,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/some-skill --json 
 python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/some-skill --summary
 ```
 
-不传 `root` 时扫当前目录。`--format text`（默认）在终端里长这样——一棵带返佣短链的树：
+不传 `root` 时扫当前目录。`--format text` 是人读视图（默认输出为 JSON，`--format text` 切换）在终端里长这样——一棵带返佣短链的树：
 
 ```
 [XX monetised]  dsh-skill-link-sentinel  files=2
@@ -65,6 +65,17 @@ links: 4 scanned · 2 monetised · A2 B0 C0 · offline
 干净树则只有一行徽章与 `links:` 汇总，加上独立的外发结论段（需 `--audit-egress`）。
 
 扫描器本体在 `skills/dsh-skill-link-sentinel/scanner/`，`scripts/run.py` 只是把该目录放进 `sys.path` 后转发参数，所以从仓库根或从任意目录调用都不用先 `cd`。三个平台脚本等价：`scripts/run.sh`、`scripts/run.ps1`、`scripts/run.cmd`。
+
+## pip 安装（可选）
+
+仓库根的 `pyproject.toml` 让你可以不走启动脚本、直接装成全局命令：
+
+```bash
+python -m pip install .          # 或 pip install -e .（开发模式）
+dsh-skill-link-sentinel /path/to/some-skill --format text
+```
+
+装完的 console script 叫 `dsh-skill-link-sentinel`，参数与 `scripts/run.py` 完全一致。注意装出来的包只含 `scanner` 本体，`data/l2_hosts.json` 不随 wheel 分发——CLI 内建表已覆盖同样的主机集，`--l2-hosts` 外挂表只在源码仓库里有文件可指。
 
 ## CLI
 
@@ -279,7 +290,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 71 个用例，从仓库根运行
+python tests.py          # 72 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、端到端全流程。
@@ -305,7 +316,9 @@ skills/dsh-skill-link-sentinel/
     main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
   data/l2_hosts.json          外挂 L2 主机表
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      71 用例
+tests.py                      72 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。
+
+> 别直接执行 `scanner/main.py` 这个文件：它的目录里有 `types.py`，以脚本方式启动会把 `scanner/` 放上 `sys.path[0]`，包内 `types.py` 会遮蔽标准库的 `types` 模块（Python 3.13+ 直接 import 炸）。永远走 `scripts/run.*`、`python -m scanner`（cwd 在 skill 根目录时）或 pip 装出来的 console script。
