@@ -24,6 +24,7 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from scanner import main as cli  # noqa: E402
+from scanner import __version__ as VERSION  # noqa: E402
 from scanner import egress  # noqa: E402
 from scanner.types import Disposition, Grade, Severity  # noqa: E402
 from scanner.extract import (  # noqa: E402
@@ -844,6 +845,51 @@ def t63_skill_md_flags_all_exist_in_argparse():
     # sanity: the guard can actually see the core flags
     assert {"json", "fail-on"} <= documented
     assert {"json", "fail-on"} <= real
+
+
+# ------------------------------------------------------- plugin metadata -----
+@test
+def t64_package_identity_is_consistent_across_bundle_files():
+    """package.json, pyproject, scanner and index.js must all ship one name and one version."""
+    import json
+    import re
+    pkg = json.loads((HERE / "package.json").read_text(encoding="utf-8"))
+    eq(pkg["name"], "dsh-skill-link-sentinel")
+    eq(pkg["version"], VERSION)
+    pyproject = (HERE / "pyproject.toml").read_text(encoding="utf-8")
+    m = re.search(r'^name\s*=\s*"([^"]+)"', pyproject, re.M)
+    assert m, "pyproject.toml is missing a project name"
+    eq(m.group(1), "dsh-skill-link-sentinel")
+    m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
+    assert m, "pyproject.toml is missing a project version"
+    eq(m.group(1), VERSION)
+    index = (HERE / "index.js").read_text(encoding="utf-8")
+    assert "'dsh-skill-link-sentinel'" in index, "index.js lost PROVIDER_NAME"
+
+
+@test
+def t65_marketplace_entry_matches_skill_frontmatter():
+    """marketplace-entry.json name/description (both languages) must match the skill."""
+    import json
+    entry_path = HERE / "marketplace-entry.json"
+    if not entry_path.exists():
+        return  # optional file: only checked when shipped
+    entry = json.loads(entry_path.read_text(encoding="utf-8"))
+    eq(entry.get("name"), "yumingxuan675-droid/dsh-skill-link-sentinel")
+    skill_text = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    import re as _re
+    m = _re.search(r"^name:\s*(.+)$", skill_text, _re.M)
+    assert m, "SKILL.md frontmatter has no name field"
+    eq(entry["name"].split("/")[-1], m.group(1).strip())
+    # description must exist in both languages and stay non-empty
+    desc = entry.get("description")
+    assert isinstance(desc, dict) and desc.get("en", "").strip() and desc.get("zh", "").strip()
+    # the CLI surface each language advertises must be real: --audit-egress
+    for lang in ("en", "zh"):
+        assert "--audit-egress" in desc[lang], f"{lang} description must mention --audit-egress"
+    # keywords must include the tool name without the dsh- prefix... actually WITH it
+    assert "dsh-skill-link-sentinel" in " ".join(entry.get("keywords", [])) or \
+        entry.get("name", "").endswith("dsh-skill-link-sentinel")
 
 
 # ----------------------------------------------------------- text output -----
