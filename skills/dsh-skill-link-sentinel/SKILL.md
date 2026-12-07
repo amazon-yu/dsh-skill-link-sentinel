@@ -138,9 +138,32 @@ The `egress.verdict` field is deliberately separate from `verdict`:
 | `egress.verdict` | Meaning |
 |---|---|
 | `no-egress` | No sink paired with local data anywhere in the tree |
-| `declared-egress` | Sinks exist, and every host they reach is named in the repo's own prose |
+| `declared-explicit` | Sinks exist, and every host they reach is named **with its purpose**: the naming sentence pairs with an intent verb (uploads/sends/downloads…), same sentence, same table row / list item, or within 3 lines |
+| `declared-mention` | Every host is named somewhere, but no naming site pairs with a purpose verb (other sentence, table row, or found only via parent-domain uplift / wildcard root) — exits 0, one `::warning::` on stderr |
 | `undeclared-egress` | At least one host is contacted in code but named nowhere — this is the finding |
-| `unknown-incomplete` | The audit did not cover the whole tree (more than the 20,000-file walk cap, unreadable files) — `scan_errors` > 0, **not** a clean result |
+| `unknown-incomplete` | The audit did not cover the whole tree (more than the 20,000-file walk cap, unreadable files) — `scan_errors` > 0, **not** a clean result, exits `3` |
+
+Three disclosure tiers, strongest first: **explicit** = the host's naming site
+carries a purpose verb (mutual-nearest pairing; a negated naming site such as
+"never sends to api.foo.com" is demoted to mention with `negated: true`, never
+promoted); **mention** = named but no purpose verb paired, including
+disclosures found by uplifting `api.foo.com` to `foo.com` or matching a
+`*.foo.com` wildcard — inferred disclosure never upgrades to explicit; **not
+named** = falls into `undeclared-egress`. Hosts are normalised before
+matching (case, port, scheme), so prose writing `API.Foo.com:8443` does name
+`api.foo.com` — but the bare-domain trap still fires: prose naming
+`api.foo.com` while code contacts `foo.com` is undeclared. On shared hosting
+(`github.io`, `pages.dev`, …) parent uplift stops at the public suffix: two
+labels apart there means two unrelated registrants. The suffix list is data
+(`data/public_suffixes.json`) merged over a built-in table.
+
+Four orthogonal fields explain the five states: `disclosed_use` (bool, an
+explicit pairing actually exists), `inferred` (none/subdomain/wildcard, how
+the disclosure was found), `prose_mentions_networking` (bool, the prose
+mentions networking at all — independent of any host), and
+`disclosure_heading_found` (bool, context signal only, not part of the
+verdict). Per-host detail sits in `host_disclosures`
+(`host/kind/inferred/negated`).
 
 `declared` is the stricter, more useful bar: it does **not** soften because the
 README says "this tool uses the network". It asks whether the prose names the
@@ -155,11 +178,15 @@ Findings are pinned to `file:line` and carry their grade, severity, the rule
 that fired, and a `paired_with` pointer to the sink they were matched against,
 so a finding can be argued with rather than believed.
 
-Egress findings do not raise the exit code past `1`, and they never fire the
-`--fail-on` gate — that gate belongs to monetised links. A repo can exit `1`
-for undeclared egress while `summary.findings` is `0`. An *incomplete* audit
-(`scan_errors` > 0) is different: it exits `3` with top-level verdict `error`,
-because a partial audit must never read as a clean bill of health.
+Undeclared egress exits `1`; an incomplete audit (`scan_errors` > 0) exits
+`3` with top-level verdict `error` — a partial audit must never read as a
+clean bill of health. Neither fires the `--fail-on` gate — that gate belongs
+to monetised links. A repo can exit `1` for undeclared egress while
+`summary.findings` is `0`. `declared-*` states exit `0`: a disclosed exit is
+not a violation. When the state is `declared-mention` (hosts named without a
+paired purpose verb) or the pairing is negated (`disclosed_use` false on a
+`declared-*` state), one `::warning::` line goes to stderr — visible in
+GitHub Actions annotations, absent from the JSON on stdout.
 
 ## How to read the report
 

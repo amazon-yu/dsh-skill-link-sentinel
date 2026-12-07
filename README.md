@@ -122,10 +122,12 @@ python skills/dsh-skill-link-sentinel/scripts/run.py [root]
 
 | 码 | 含义 |
 | --- | --- |
-| 0 | 无发现 |
+| 0 | 无发现；开 `--audit-egress` 时也含「外发全部已声明」（见下节 `declared-*`） |
 | 1 | 有发现但未触及闸门：未解析短链、弱归因、落在无人引用文件里的变现链接，或开了 `--audit-egress` 时存在未声明外发 |
 | 2 | 触及闸门（默认 `--fail-on warn` 时即出现 warn/block） |
-| 3 | 扫描本身出错 |
+| 3 | 扫描本身出错，含 `--audit-egress` 无法覆盖全树（见下节 `unknown-incomplete`） |
+
+另外：外发全部已声明但**配对不出用途动词**（`declared-mention`）时退出码保持 0，但 stderr 会打一行 `::warning::`（GitHub Actions 里在摘要中高亮），提醒「点名了 host 却没写用它做什么」——这是文档建议，不是失败。
 
 **退出 0 只代表「没找到」，不代表「没东西能藏」。** 通用短链（`bit.ly`、`t.co`）离线无法判定去向——主机名本身不含任何信息——因此未解析的短链会以 INFO finding 计入并强制非零退出。对它报 `findings=0` 恰恰是这个工具要防的假干净。
 
@@ -150,15 +152,20 @@ python skills/dsh-skill-link-sentinel/scripts/run.py [root]
 | `egress.verdict` | 含义 |
 | --- | --- |
 | `no-egress` | 全树没有「本地数据 + 网络 sink」的配对 |
-| `declared-egress` | 有 sink，且它连的每个 host 都在仓库自己的文字里点过名 |
+| `declared-explicit` | 有 sink，且每个 host 在文字里被点名时**同处写明了用途**（配对出 uploads/sends/downloads 等动词，40 行窗口内）——外发行为完整披露 |
+| `declared-mention` | host 被点名，但配对不出用途动词（只出现在别的句子里、表行里，或靠子域上溯/通配根推断的）——退 0 但 stderr 有 `::warning::` |
 | `undeclared-egress` | 代码里连了某个 host，但仓库任何地方都没提——这才是发现 |
-| `unknown-incomplete` | 审计没有覆盖全树（超过 2 万文件的遍历上限、读文件失败等），存在 `scan_errors`，**不能**当作干净 |
+| `unknown-incomplete` | 审计没有覆盖全树（超过 2 万文件的遍历上限、读文件失败等），存在 `scan_errors`，**不能**当作干净，退 3 |
+
+三档判定，从强到弱：**explicit** = 点名 host 的同一处写出了用途动词（同一句，或同行表行/列表项，或 3 行内的直接说明）；**mention** = 点名了但没写出用途（含上溯到父域、通配根命中——推断出的披露不升级为 explicit）；**未出现** = 落入 `undeclared-egress`。host 比对前先规范化（大小写、端口、scheme），文档写 `API.Foo.com:8443` 也算点名了 `api.foo.com`；但裸域陷阱照抓：文档写 `api.foo.com`、代码连 `foo.com`，不算声明。
+
+四个正交字段让这五个态可解释：`disclosed_use`（bool，explicit 配对真的成立）、`inferred`（none/subdomain/wildcard，披露是怎么找到的）、`prose_mentions_networking`（bool，文档提没提「联网」这件事本身——与具体 host 的披露无关）、`disclosure_heading_found`（bool，有没有「网络」「披露」类标题——只是上下文信号，不参与判定）。每个 host 的落档细节在 `host_disclosures` 数组（`host/kind/inferred/negated`），`negated=true` 表示点名句里带着「never/不会」等否定词——那种点名不算数，只降级为 mention 并警告，不会冒充 explicit。
 
 `declared` 是更严也更有用的标准：**它不会因为 README 写了「本工具会使用网络」就放宽**，而是要求文字里点名具体 host。只说「会发一些数据」不算说明「发到哪」，所以 `disclosure_found` 与 `undeclared_hosts` 是独立报告的。
 
 JSON 里 `"egress": null` 表示**没跑这次审计**，永远不等于「没有外发」。别把缺块当成干净。
 
-外发发现不会把退出码抬过 1，也不触发 `--fail-on` 闸门——那个闸门属于变现链接。一个仓库可以因未声明外发退 1，而 `summary.findings` 是 0。
+未声明外发退 1；`unknown-incomplete` 退 3。两者都不触发 `--fail-on` 闸门——那个闸门属于变现链接。一个仓库可以因未声明外发退 1，而 `summary.findings` 是 0。
 
 ## verdict 字段
 
