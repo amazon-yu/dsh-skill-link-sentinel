@@ -1,0 +1,28 @@
+{
+  "version": "2026.12.1",
+  "source": "public-suffix entries that separate unrelated registrants on shared hosting (github.io pages of two users are different sites). Kept in sync with the built-in table in scanner/egress.py; built-in stays authoritative so the tool runs with no data file at all. Merge semantics: these suffixes are added to the built-in set, never replacing it.",
+  "sha256": "a57f4724b023550c48e648f9188599877e9b3f65330073064b4e763ad1aa4b5f",
+  "sha256_scope": "hosts-array parity check with the built-in table in scanner/egress.py (_BUILTIN_PUBLIC_SUFFIXES); regenerate with python -c \"import json,hashlib;print(hashlib.sha256(json.dumps(json.load(open('data/public_suffixes.json',encoding='utf-8'))['suffixes'],sort_keys=True).encode()).hexdigest())\"",
+  "suffixes": [
+    "appspot.com",
+    "azurewebsites.net",
+    "blogspot.com",
+    "cloudfront.net",
+    "firebaseapp.com",
+    "gitbook.io",
+    "github.io",
+    "githubusercontent.com",
+    "gitlab.io",
+    "herokuapp.com",
+    "medium.com",
+    "netlify.app",
+    "notion.site",
+    "pages.dev",
+    "readthedocs.io",
+    "substack.com",
+    "vercel.app",
+    "web.app",
+    "wordpress.com",
+    "workers.dev"
+  ]
+}
