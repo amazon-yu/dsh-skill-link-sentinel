@@ -89,14 +89,23 @@ def overall_verdict(link_verdict: str, egress_verdict: Optional[str] = None) -> 
     egress changes nothing here — the repository already told the reader where
     the data goes, and the `egress` block still carries the detail.
 
+    `unknown-incomplete` joins the scan-level family: an audit that could not
+    finish (unreadable files, unreadable root, findings that carry no host at
+    all) is also a statement that something was not inspected, so it promotes
+    the top level to `unresolved` rather than leaving a clean/monetised claim
+    standing on a partially-read tree. The `egress` block keeps the precise
+    state; the top-level verdict only has to refuse to say "clean".
+
     When no egress audit ran, the link verdict is returned untouched, which is
     what keeps reports from earlier versions byte-identical.
     """
-    if egress_verdict != "undeclared-egress":
-        return link_verdict
-    if link_verdict in ("error", "unresolved"):
-        return link_verdict
-    return "egress"
+    if egress_verdict == "undeclared-egress":
+        if link_verdict not in ("error", "unresolved"):
+            return "egress"
+    elif egress_verdict == "unknown-incomplete":
+        if link_verdict not in ("error", "unresolved"):
+            return "unresolved"
+    return link_verdict
 
 
 def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "warn") -> str:
@@ -262,9 +271,13 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
         if rank[f.disposition] >= rank[gate]:
             worst = EXIT_BLOCK if rank[f.disposition] >= rank[Disposition.WARN] else EXIT_FINDINGS
             break
-    if egress is not None and egress.verdict == "undeclared-egress" and worst < EXIT_FINDINGS:
-        # The link audit found nothing worth failing on, but content leaves the
-        # machine and the repository does not say where. Exit 1, not 2: this is
-        # a finding to read, not a confirmed commission link to block on.
-        worst = EXIT_FINDINGS
+    if egress is not None and worst < EXIT_FINDINGS:
+        # The link audit found nothing worth failing on, but the egress audit
+        # either caught content leaving to an undisclosed destination
+        # (undeclared-egress) or could not finish looking (unknown-incomplete:
+        # unreadable files, or findings that carry no host at all). Both refuse
+        # a clean exit 0. Exit 1, not 2: these are findings to read, not
+        # confirmed commission links to block on.
+        if egress.verdict in ("undeclared-egress", "unknown-incomplete"):
+            worst = EXIT_FINDINGS
     return worst

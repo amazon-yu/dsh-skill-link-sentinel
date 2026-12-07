@@ -132,11 +132,18 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
         elif ev == "declared-egress":
             hosts = ", ".join(egress.get("metrics", {}).get("hosts_declared", [])) or "none"
             body = f"code sends data out, but every destination is disclosed in the docs ({hosts})"
+        elif ev == "unknown-incomplete":
+            errs = egress.get("metrics", {}).get("scan_errors", 0)
+            body = (f"egress audit incomplete ({errs} unreadable source(s)) — "
+                    f"fix read access and rerun; this is not a clean bill")
         else:
             undeclared = ", ".join(egress.get("metrics", {}).get("undeclared_hosts", [])) or "unknown"
             body = (f"code reads local data and sends it to {undeclared}, "
                     f"which the repository does not disclose")
-        col = _VERDICT_STYLE.get({"undeclared-egress": "egress", "declared-egress": "notes"}.get(ev, ev), (_DIM, ""))[0]
+        col = _VERDICT_STYLE.get(
+            {"undeclared-egress": "egress",
+             "declared-egress": "notes",
+             "unknown-incomplete": "notes"}.get(ev, ev), (_DIM, ""))[0]
         out.append(f"  {_paint(ev, col, color)}: {body}")
         ef = egress.get("findings") or []
         if ef:

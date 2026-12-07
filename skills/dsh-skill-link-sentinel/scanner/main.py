@@ -344,7 +344,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(format_report_text(report, top=max(1, args.top), no_color=args.no_color))
     else:
         print(text)
-    code = exit_code_for(findings, fail_on=args.fail_on, scan_error=metrics.scan_errors > 0,
+    code = exit_code_for(findings, fail_on=args.fail_on,
+                         # A scan that could not finish is not a clean scan,
+                         # whichever audit tripped: the link audit's read
+                         # errors or the egress audit's unreadable files both
+                         # mean part of the tree was never inspected.
+                         scan_error=(metrics.scan_errors > 0
+                                     or (egress is not None and egress.metrics.scan_errors > 0)),
                          egress=egress)
     return code
 

@@ -213,7 +213,11 @@ class EgressMetrics:
 
 @dataclass
 class EgressResult:
-    verdict: str = "no-egress"     # no-egress | declared-egress | undeclared-egress
+    # Four states, because "no" and "could not finish looking" are different
+    # answers: no-egress | declared-egress | undeclared-egress |
+    # unknown-incomplete (files unreadable, or findings carry no host at all —
+    # calling either of those "declared" would launder an unfinished audit).
+    verdict: str = "no-egress"
     findings: List[EgressFinding] = field(default_factory=list)
     metrics: EgressMetrics = field(default_factory=EgressMetrics)
 
@@ -498,7 +502,9 @@ def _is_test_fixture(p: Path) -> bool:
 def scan_egress(root: Path, *, skip_self: bool = False,
                 self_dir: Optional[Path] = None) -> EgressResult:
     if not root.is_dir():
-        return EgressResult(verdict="no-egress", findings=[],
+        # Not "no-egress": nobody looked at anything, so the honest verdict is
+        # an incomplete one, and metrics.scan_errors drives the exit code.
+        return EgressResult(verdict="unknown-incomplete", findings=[],
                             metrics=EgressMetrics(scan_errors=1))
 
     det = EgressMetrics()
@@ -544,13 +550,16 @@ def scan_egress(root: Path, *, skip_self: bool = False,
     findings.sort(key=lambda f: (-_grade_rank(f.grade), -_sev_rank(f.severity), f.file, f.line))
 
     code_hosts = sorted({f.host for f in findings if f.host})
+    # Findings without a host (exclusion gaps, host-less opt-out gaps) cannot
+    # be matched against any disclosure. They are honest evidence that egress
+    # machinery exists, so the verdict must not treat their absence of a host
+    # as "every destination is disclosed".
     doc_text, docs_scanned = _read_docs(root)
     doc_hosts = _hosts_in_text(doc_text)
     disclosure = bool(_DISCLOSURE_HEADING.search(doc_text)) or bool(_DISCLOSURE_PHRASE.search(doc_text))
     declared = [h for h in code_hosts if h in doc_hosts or _mentions_host(doc_text, h)]
     undeclared = [h for h in code_hosts if h not in declared]
 
-    det.findings_by_kind = tuple(sorted(by_kind.items()))
     det.hosts_in_code = tuple(code_hosts)
     det.hosts_declared = tuple(declared)
     det.undeclared_hosts = tuple(undeclared)
@@ -560,8 +569,12 @@ def scan_egress(root: Path, *, skip_self: bool = False,
     # "Declared" is the lenient branch, so it is held to a stricter test: every
     # host the code addresses must appear in the repo's own prose. A generic
     # sentence such as "this skill may access the network" is not a disclosure
-    # of *where*.
-    if not findings:
+    # of *where*. And "declared" may only be claimed when the audit itself was
+    # complete: findings that carry no host, or files that could not be read,
+    # leave the question partially unanswered, which is its own verdict.
+    if det.scan_errors > 0 or (findings and not code_hosts):
+        verdict = "unknown-incomplete"
+    elif not findings:
         verdict = "no-egress"
     elif not undeclared:
         verdict = "declared-egress"

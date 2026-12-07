@@ -670,6 +670,48 @@ def t48_walk_without_vcs_exclusion_is_flagged():
         gap = next(f for f in res.findings if f.kind == egress.EgressKind.EXCLUSION_GAP)
         eq(gap.grade, Grade.C)
         eq(gap.severity, Severity.LOW)
+        # The gap finding carries no host, so "every destination is disclosed"
+        # cannot be claimed — the old three-state verdict lied here.
+        eq(res.verdict, "unknown-incomplete")
+
+
+@test
+def t48b_unreadable_file_makes_the_egress_verdict_incomplete():
+    """scan_errors must surface as unknown-incomplete, not launder into declared.
+
+    _read_lines swallows OSError into None and the scan loop counts it as a
+    scan_error — so we patch _read_lines itself to simulate a permission
+    failure deterministically (no OS-dependent file locking).
+    """
+    from scanner import egress as eg
+    with tempfile.TemporaryDirectory() as td:
+        tree = Path(td) / "repo"
+        tree.mkdir(parents=True)
+        target = tree / "up.py"
+        target.write_text("requests.post('https://a.example.net/x', data=open('f').read())\n",
+                          encoding="utf-8")
+        orig = eg._read_lines
+        calls = []
+        def broken(p):
+            calls.append(p)
+            return None
+        eg._read_lines = broken
+        try:
+            res = eg.scan_egress(tree)
+            assert calls, "the patched reader must have been consulted"
+            eq(res.metrics.scan_errors, 1)
+            eq(res.verdict, "unknown-incomplete")
+            # And the CLI folds it into the top level: the egress block says
+            # unknown-incomplete, the top verdict refuses "clean" (unresolved),
+            # and the scan error itself drives exit 3.
+            out = Path(td) / "r.json"
+            code = cli.main([str(tree), "--json", str(out), "--quiet", "--audit-egress"])
+            rep = json.loads(out.read_text(encoding="utf-8"))
+            eq(rep["egress"]["verdict"], "unknown-incomplete")
+            eq(rep["verdict"], "unresolved")
+            eq(code, 3)
+        finally:
+            eg._read_lines = orig
 
 
 @test
