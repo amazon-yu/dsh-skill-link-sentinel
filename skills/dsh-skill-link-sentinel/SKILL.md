@@ -1,18 +1,31 @@
 ---
 name: dsh-skill-link-sentinel
-description: Audit a skill repository before installing or trusting it — finds affiliate links and commission shortlinks that pay whoever shipped the skill, separates them from harmless UTM campaign noise, and with --audit-egress statically checks whether the code quietly ships local files or telemetry out. Use when the user asks whether a skill/SKILL.md repo is safe, asks who profits from its links, asks whether a plugin phones home or uploads their files, asks to vet third-party skills, or wants a link audit of a repo they downloaded.
+description: Finds who profits from a skill repository's links: affiliate links, commission shortlinks (amzn.to, rstyle.me, awin1 …), and referral parameters — separated from harmless UTM campaign noise. With --audit-egress, checks whether the code's outbound hosts match what the repo's own prose discloses. Not a malware scanner: does not detect prompt injection, malicious code, or secrets. Use when the user asks who profits from a skill's links, whether a SKILL.md takes an affiliate cut, whether links are monetised, whether a plugin phones home or uploads files beyond what it discloses, whether outbound code hosts are disclosed in the README, or wants an affiliate/monetisation link audit of a repo they downloaded.
 ---
 
 # Skill Link Sentinel
 
-Answers two questions, because trusts fail in two different ways:
+Finds who profits from a skill repository's links, and checks whether the
+code's outbound hosts match what the repo's own prose discloses. Two
+questions, because two different things can be hidden:
 
 1. **Does this skill's author get paid when you click its links?**
-2. **Does this skill read your files and send them somewhere?** (`--audit-egress`)
+2. **Does this skill read your files and send them somewhere — and does it
+   tell you?** (`--audit-egress`)
 
 On question 1: not "does it have links" — a skill with links is normal. The question is whether
 money moves, to whom, and whether the file claiming to be documentation is
 actually a monetisation surface.
+
+On question 2: the standard is **disclosure, not malice**. A tool that posts
+to `api.github.com` and says so in its README passes; a tool that posts to
+the same host silently does not.
+
+**Not a malware scanner**: this tool does not detect prompt injection,
+malicious code, or secrets — use NVIDIA SkillSpector or a similar
+skill-security scanner for that. What it adds is the attribution and
+disclosure layer: who earns on the links, and whether what the code connects
+to is what the repo says it connects to.
 
 The distinction that makes this worth running instead of eyeballing:
 
@@ -81,7 +94,7 @@ exact false clean this tool exists to prevent.
 
 ## The `verdict` field
 
-Every JSON report carries a single word that answers *"can I trust this run?"*:
+Every JSON report carries a single word that answers *"is this run complete?"*:
 
 | `verdict` | Meaning |
 |-----------|---------|
@@ -210,8 +223,10 @@ look, **C** contextual, reported but not actionable.
   It reports that money moves, the file and line, and who is paid.
 - It does not execute the skill or read its Python/JS for malice. `--audit-egress`
   is a static read of declared behaviour — sink calls, watchers, default-on
-  flags — not a runtime trace and not a malware verdict. Pair it with a code read
-  before trusting anything.
+  flags — not a runtime trace and not a malware verdict. For malicious-code and
+  prompt-injection review, use NVIDIA SkillSpector or a similar
+  skill-security scanner; this tool answers the attribution and disclosure
+  questions that scanner leaves open.
 - `--audit-egress` only sees what is written literally in the source. Obfuscated
   sinks, dynamically built hostnames, and native binaries are outside what a
   regex over text can claim.

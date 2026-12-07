@@ -9,7 +9,7 @@ description = "Audit SKILL.md trees for affiliate and commission links"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-keywords = ["skills", "affiliate", "audit", "markdown", "supply-chain"]
+keywords = ["skills", "affiliate", "monetisation", "audit", "markdown", "disclosure"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",

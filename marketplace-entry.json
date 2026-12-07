@@ -3,20 +3,19 @@
   "name": "yumingxuan675-droid/dsh-skill-link-sentinel",
   "category": "security",
   "description": {
-    "en": "Audits a skill repository before you install it: finds affiliate and commission links in its SKILL.md files, separates them from harmless UTM campaign noise, and reports which links pay whoever shipped the skill. With --audit-egress it also reads the code statically for silent upload — file content flowing into a network sink, watchers that re-send on every save, and telemetry flags that default on.",
-    "zh": "在安装技能前审计它的仓库：在 SKILL.md 文件里找出返佣与佣金链接，与无害的 UTM 渠道参数区分开，并指出哪些链接的收益归技能作者。加 --audit-egress 后还会静态检查代码有没有悄悄外发：文件内容流进网络请求、监听器在每次保存后重传、以及默认打开的遥测开关。"
+    "en": "Finds who profits from a skill repository's links: affiliate links, commission shortlinks (amzn.to, rstyle.me, awin1 …), and referral parameters — separated from harmless UTM campaign noise. With --audit-egress, checks whether the code's outbound hosts match what the repo's own prose discloses. Not a malware scanner: use it for the affiliate/monetisation attribution and disclosure audit that security scanners leave open.",
+    "zh": "找出技能仓库的链接背后谁在获利：返佣链接、佣金短链（amzn.to、rstyle.me、awin1 …）与推荐参数——并与无害的 UTM 渠道参数区分开。加 --audit-egress 后，还会核验代码连接的 host 是否与仓库文字披露的一致。它不是恶意代码扫描器：做的是安全扫描器不覆盖的返佣归因与披露核验。"
   },
   "keywords": [
-    "security",
-    "audit",
     "affiliate",
-    "shortlink",
     "monetisation",
+    "shortlink",
+    "audit",
     "skill",
-    "supply-chain",
     "egress",
+    "disclosure",
+    "attribution",
     "telemetry",
-    "privacy",
-    "file-upload"
+    "privacy"
   ]
 }
