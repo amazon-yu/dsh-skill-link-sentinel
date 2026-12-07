@@ -179,11 +179,11 @@ python skills/dsh-skill-link-sentinel/scripts/run.py [root]
 | `declared-explicit` | 有 sink，且每个 host 在文字里被点名时**同处写明了用途**（配对出 uploads/sends/downloads 等动词，40 行窗口内）——外发行为完整披露 |
 | `declared-mention` | host 被点名，但配对不出用途动词（只出现在别的句子里、表行里，或靠子域上溯/通配根推断的）——退 0 但 stderr 有 `::warning::` |
 | `undeclared-egress` | 代码里连了某个 host，但仓库任何地方都没提——这才是发现 |
-| `unknown-incomplete` | 审计没有覆盖全树（超过 2 万文件的遍历上限、读文件失败等），存在 `scan_errors`，**不能**当作干净，退 3 |
+| `unknown-incomplete` | 审计没有覆盖全树（超过 2 万文件的遍历上限、读文件失败，或存在被实际调用的 client 别名但无可归因发现，见 `static_limitations_hit`），**不能**当作干净，退 3 |
 
 三档判定，从强到弱：**explicit** = 点名 host 的同一处写出了用途动词（同一句，或同行表行/列表项，或 3 行内的直接说明）；**mention** = 点名了但没写出用途（含上溯到父域、通配根命中——推断出的披露不升级为 explicit）；**未出现** = 落入 `undeclared-egress`。host 比对前先规范化（大小写、端口、scheme），文档写 `API.Foo.com:8443` 也算点名了 `api.foo.com`；但裸域陷阱照抓：文档写 `api.foo.com`、代码连 `foo.com`，不算声明。
 
-四个正交字段让这五个态可解释：`disclosed_use`（bool，explicit 配对真的成立）、`inferred`（none/subdomain/wildcard，披露是怎么找到的）、`prose_mentions_networking`（bool，文档提没提「联网」这件事本身——与具体 host 的披露无关）、`disclosure_heading_found`（bool，有没有「网络」「披露」类标题——只是上下文信号，不参与判定）。每个 host 的落档细节在 `host_disclosures` 数组（`host/kind/inferred/negated`），`negated=true` 表示点名句里带着「never/不会」等否定词——那种点名不算数，只降级为 mention 并警告，不会冒充 explicit。
+四个正交字段让这五个态可解释：`disclosed_use`（bool，explicit 配对真的成立）、`inferred`（none/subdomain/wildcard，披露是怎么找到的）、`prose_mentions_networking`（bool，文档提没提「联网」这件事本身——与具体 host 的披露无关）、`disclosure_heading_found`（bool，有没有「网络」「披露」类标题——只是上下文信号，不参与判定）。每个 host 的落档细节在 `host_disclosures` 数组（`host/kind/inferred/negated`），`negated=true` 表示点名句里带着「never/不会」等否定词——那种点名不算数，只降级为 mention 并警告，不会冒充 explicit。别名线索同在 metrics：`alias_present`（bool，树里定义过 requests/httpx 客户端别名）与 `static_limitations_hit`（list，被实际调用过的别名逐个记为 `alias:变量名`）。
 
 `declared` 是更严也更有用的标准：**它不会因为 README 写了「本工具会使用网络」就放宽**，而是要求文字里点名具体 host。只说「会发一些数据」不算说明「发到哪」，所以 `disclosure_found` 与 `undeclared_hosts` 是独立报告的。
 
@@ -191,7 +191,7 @@ JSON 里 `"egress": null` 表示**没跑这次审计**，永远不等于「没�
 
 未声明外发退 1；`unknown-incomplete` 退 3。两者都不触发 `--fail-on` 闸门——那个闸门属于变现链接。一个仓库可以因未声明外发退 1，而 `summary.findings` 是 0。
 
-sink 覆盖的已知边界：标准库三件套（`urlopen` / `Request` / `urlretrieve`，含 `urllib.request.` 全限定形式）与 requests/httpx 直调全在覆盖内；但把 client 存进自命名变量再调用（`s.post(...)`、`client.post(...)`、`async with httpx.AsyncClient() as c: c.get(...)`）这类改名变体**不可能穷举**，本工具只对确定形态负责——对它们的兜底是上文的三档披露判定与人工复核，不是 sink 枚举。
+本工具不做类型推断。通过变量别名（`client = requests.Session()` 然后 `client.post(...)`）发起的外发，无法归因到具体客户端类型，因此不判 undeclared。命中别名模式时，报告会列出变量名并降级为 `unknown-incomplete`：别名被定义但从未调用时维持 `no-egress`（`alias_present` 只作线索）；别名被实际调用且无可归因发现时，静默会读成「干净」，所以退 3 并点名变量，绝不输出 `no-egress`。
 
 ## verdict 字段
 
@@ -322,6 +322,12 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
 - **形态学规则会给出假阳性**：`partner-track.net` 这类命中是靠词形，不是靠官方名单；这类结果在 metrics 里单独计数，建议人工复核。
 - **只扫 Markdown**：`SKILL.md` 及其引用的 `.md`；不解析 PDF、HTML、二进制附件。
 - **目录遍历上限 2 万个候选文件**：超过即停走并把它记进 `metrics.deterministic.files_skipped_cap`——报告会承认「没扫完」，不会假装干净。
+
+外发审计**能扫到的调用形态**（每个都有回归 fixture 锁住）：`requests.*` 直调、`httpx.*` 直调、`urllib.request`（`urlopen`/`Request`/`urlretrieve`，全限定与 from-import 裸名两种）、`http.client.HTTP(S)Connection`（含裸名）、`urllib3.PoolManager`（含裸名）、`socket.create_connection`、`subprocess` 里的 `curl`/`wget`/PowerShell `Invoke-WebRequest`、JavaScript 的 `fetch`/`XMLHttpRequest`；client 别名（`client = requests.Session()` 等）通过 `alias_present`/`static_limitations_hit` 与 `unknown-incomplete` 降级显式暴露。**扫不到的**（不做类型推断，以下形态不留静默——要么有别的证据路径，要么如实降级）：`getattr` 动态取属性、`__import__`、字符串拼接出的 host、base64/hex 编码的地址、`exec`/`eval` 动态执行、原生二进制、子进程执行的脚本内容。这些是类型推断与数据流分析的领地，本工具的边界是：**宁可退 3 承认没看懂，绝不退 0 假装看过**。
+
+## Roadmap
+
+- **semgrep 规则导出**：把内置 sink 表导出为 semgrep 规则，供已有 semgrep 流水线复用。止损线：若别名或动态构造导致的漏报在真实仓库普查中累计 ≥3 次，则停止对这类形态输出 `no-egress`，只输出 sink 清单交人工。
 
 ## CI 集成
 

@@ -174,18 +174,28 @@ reported independently.
 `"egress": null` in the JSON means the audit did not run — it never means "no
 egress found". Do not read a missing block as a clean result.
 
-Known sink-coverage boundary: the standard-library trio (`urlopen` / `Request`
-/ `urlretrieve`, including fully-qualified `urllib.request.` forms) and direct
-requests/httpx calls are covered; client instances renamed into local
-variables (`s.post(...)`, `client.post(...)`) cannot be enumerated exhaustively
-— the three-tier disclosure judgment above is the backstop, not sink counting.
+Sink coverage: `requests.*`, `httpx.*`, `urllib.request` (`urlopen` /
+`Request` / `urlretrieve`, fully-qualified and from-import bare forms),
+`http.client.HTTP(S)Connection`, `urllib3.PoolManager`, and
+`socket.create_connection` are first-class and regression-tested. The
+scanner does **no type inference**: an outbound call made through a client
+alias (`client = requests.Session()` then `client.post(...)`) cannot be
+attributed to a client type, so it is never graded `undeclared`. When an
+alias pattern is hit, the report lists the variable names and degrades to
+`unknown-incomplete` if the alias was actually called with nothing
+attributable; a defined-but-never-called alias keeps `no-egress` with
+`alias_present` as the breadcrumb. Calls via `getattr`, `__import__`,
+string-built hosts, or encoded payloads are invisible to static patterns
+— the tool would rather exit `3` than print a clean bill it cannot certify.
 
 Findings are pinned to `file:line` and carry their grade, severity, the rule
 that fired, and a `paired_with` pointer to the sink they were matched against,
 so a finding can be argued with rather than believed.
 
-Undeclared egress exits `1`; an incomplete audit (`scan_errors` > 0) exits
-`3` with top-level verdict `error` — a partial audit must never read as a
+Undeclared egress exits `1`; an incomplete audit exits
+`3` with top-level verdict `error` — unreadable sources, the walk cap, or an
+exercised client alias with nothing attributable (`static_limitations_hit`).
+A partial audit must never read as a
 clean bill of health. Neither fires the `--fail-on` gate — that gate belongs
 to monetised links. A repo can exit `1` for undeclared egress while
 `summary.findings` is `0`. `declared-*` states exit `0`: a disclosed exit is
