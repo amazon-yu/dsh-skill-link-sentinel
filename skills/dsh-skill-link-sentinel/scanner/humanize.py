@@ -157,6 +157,12 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
                 out.append(f"  {_sev_tag(f.get('severity', 'info'), color)} "
                            f"{f.get('file', '?')}:{f.get('line', 0)}  {f.get('kind', '')}")
 
+    # Scope reminder: every text render ends by naming what this tool is not,
+    # so a declared verdict is never misread as a malware all-clear.
+    out.append("")
+    out.append(_paint("not a malware check: for malicious-code review use "
+                      "SkillSpector or similar", _DIM, color))
+
     return "\n".join(out)
 
 

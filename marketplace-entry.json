@@ -1,5 +1,8 @@
 {
   "url": "https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel",
+  "complementary_to": [
+    "nvidia/skillspector"
+  ],
   "name": "yumingxuan675-droid/dsh-skill-link-sentinel",
   "category": "security",
   "description": {
