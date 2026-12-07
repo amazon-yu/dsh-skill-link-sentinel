@@ -47,6 +47,7 @@ from . import walk as walk_mod
 _TEXT_SUFFIXES = {".md", ".markdown", ".mdown", ".txt", ".rst"}
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_FILES = 20_000  # walk cap: report the skip count rather than scan unbounded trees
+EXEMPT_DETAIL_CAP = 200  # exempt_details lines kept; excess counted but flagged truncated
 
 
 def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int, int]:
@@ -137,9 +138,17 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
             reason = exemption_matches(sig.url, sig.host, exempt_entries)
             if reason is not None:
                 det.excluded_exempt += 1
-                det.exempt_details.append(
-                    {"url": sig.url, "file": rel, "line": sig.line, "reason": reason}
-                )
+                # Hard cap on detail lines: an unbounded array keyed to the
+                # report hash is a DoS entry point (a skill with 10k exempt
+                # URLs would ship a 10k-line JSON). Count stays exact; only
+                # the detail lines stop at the cap and exempt_truncated
+                # flags the loss.
+                if len(det.exempt_details) < EXEMPT_DETAIL_CAP:
+                    det.exempt_details.append(
+                        {"url": sig.url, "file": rel, "line": sig.line, "reason": reason}
+                    )
+                else:
+                    det.exempt_truncated = True
                 continue
             in_code = sig.in_code_block or sig.placeholder or sig.example_domain or sig.image
             if in_code and not sig.code_exec:

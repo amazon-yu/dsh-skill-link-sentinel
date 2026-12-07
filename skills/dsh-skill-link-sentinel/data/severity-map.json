@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "description": "Deterministic severity lookup: egress verdict x disclosure granularity -> severity. The renderer reads this file; the notification renderer shares it so both surfaces grade identically. Every verdict x granularity combination is enumerated; combinations that cannot arise carry the explicit value \"N/A\" so a lookup never returns nothing. The ruling pins the number 7 to the severity-carrying cells of the three egress-present verdicts (undeclared-egress 3 + declared-mention 2 + declared-explicit 2); the no-egress row's none->low is the informational floor for clean results, not a severity grade.",
+  "granularity_values": ["full", "partial", "none"],
+  "verdict_values": ["undeclared-egress", "declared-mention", "declared-explicit", "no-egress"],
+  "map": {
+    "undeclared-egress": {
+      "none": "high",
+      "partial": "high",
+      "full": "mid"
+    },
+    "declared-mention": {
+      "none": "N/A",
+      "partial": "mid",
+      "full": "low"
+    },
+    "declared-explicit": {
+      "none": "N/A",
+      "partial": "low",
+      "full": "low"
+    },
+    "no-egress": {
+      "none": "low",
+      "partial": "N/A",
+      "full": "N/A"
+    }
+  },
+  "notes": {
+    "undeclared-egress:none": "The top of the high band: egress exists and nothing discloses it is graded at least as strict as any other undeclared combination (doubao round2 N3).",
+    "undeclared-egress:full": "Egress is undeclared yet some disclosure exists at full host-naming quality for other hosts: still the least severe of the undeclared band, but never below mid.",
+    "N/A": "Combination cannot arise (a declared verdict with no host naming, or a no-egress result with disclosure granularity). Explicit N/A keeps the lookup total - no silent empty, no defensive guess."
+  }
+}

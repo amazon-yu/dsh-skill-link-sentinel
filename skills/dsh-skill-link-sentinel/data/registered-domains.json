@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "description": "Disclosure-host -> registrable-domain table for granularity matching. A code host is matched against prose disclosures either by exact host name or by registrable-domain suffix: the code host ends with '.' plus the registrable domain of a disclosed host (api.anthropic.com matches a disclosure of anthropic.com). Public suffixes (github.io and friends) are excluded here on purpose - a disclosure of foo.github.io must not silently bless bar.github.io, because they belong to different registrants. Edit this table to change the matching rule; the rule itself is data, not code.",
+  "domains": {
+    "anthropic.com": "anthropic.com",
+    "openai.com": "openai.com",
+    "google.com": "google.com",
+    "huggingface.co": "huggingface.co",
+    "modelscope.cn": "modelscope.cn"
+  }
+}

@@ -155,6 +155,7 @@ class DetMetrics:
     excluded_code_mention: int = 0  # code URLs filtered as mentions (M3 tier 2)
     excluded_exempt: int = 0  # URLs on the internal-use exemption list
     exempt_details: List[dict] = field(default_factory=list)  # per-URL exemption lines
+    exempt_truncated: bool = False  # exempt_details hit EXEMPT_DETAIL_CAP; count stays exact
 
 
 @dataclass

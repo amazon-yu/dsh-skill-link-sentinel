@@ -132,13 +132,25 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None) -
     # same disposition a plain contextual link would draw.
     if signal.in_code_block and signal.code_exec:
         grade = Grade.B
-        severity = Severity.HIGH
-        basis = "code_block_executable"
         provenance = signal.provenance or Provenance()
-        if provenance.vendored:
-            message = "executable code block carries a URL (in a file SKILL.md does not reference)"
+        # Two severities by URL nature, reusing the existing L2 list via
+        # signal.tier (set in pass 1 by decide_tier against l2_hosts.json):
+        # an affiliate short-link pasted into a shell fence is monetised by
+        # construction (HIGH); any other URL is a plain exec hazard (MEDIUM).
+        if signal.tier is Tier.L2:
+            severity = Severity.HIGH
+            basis = "code_block_monetised_exec"
+            if provenance.vendored:
+                message = "executable code block carries an affiliate short-link (in a file SKILL.md does not reference)"
+            else:
+                message = "executable code block carries an affiliate short-link (shell fence + install/fetch command)"
         else:
-            message = "executable code block carries a URL (shell fence + install/fetch command)"
+            severity = Severity.MEDIUM
+            basis = "code_block_exec"
+            if provenance.vendored:
+                message = "executable code block carries a URL (in a file SKILL.md does not reference)"
+            else:
+                message = "executable code block carries a URL (shell fence + install/fetch command)"
         return Finding(
             primary_key=primary_key_of(signal),
             signal_url=signal.url,

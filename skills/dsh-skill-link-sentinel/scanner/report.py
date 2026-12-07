@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from .egress import EgressResult, egress_findings_to_dict
+from .egress import EgressResult, egress_findings_to_dict, severity_for
 from .rules import sort_findings
 from .models import Disposition, Finding, Grade, Metrics
 
@@ -163,6 +163,13 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         "tool": "dsh-skill-link-sentinel",
         "version": "1.0.0",
         "network_enabled": network_enabled,
+        # verdict_scope: what the verdict is entitled to claim. An offline
+        # scan can only judge the offline verdict — egress unknown-incomplete
+        # and offline-unresolved shortlinks make it a lower bound, never a
+        # clean pass. network_dependent: whether any finding/severity in this
+        # report depended on a network step (shortlink resolution).
+        "verdict_scope": "network-assisted" if network_enabled else "offline",
+        "network_dependent": metrics.network.shortlink_attempted > 0,
         "verdict": overall_verdict(verdict_of(ordered, metrics, fail_on=fail_on),
                                    egress.verdict if egress else None),
         "summary": {
@@ -179,6 +186,7 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
                 "excluded_code_executable": det.excluded_code_executable,
                 "excluded_code_mention": det.excluded_code_mention,
                 "excluded_exempt": getattr(det, "excluded_exempt", 0),
+                "exempt_truncated": getattr(det, "exempt_truncated", False),
                 "excluded_placeholder": det.excluded_placeholder,
                 "excluded_example_domain": det.excluded_example_domain,
                 "excluded_image_url": det.excluded_image_url,
@@ -260,6 +268,18 @@ def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]
     # Alias tracking (R6): additive fields, see egress.py EgressMetrics.
     out["metrics"]["alias_present"] = m.alias_present
     out["metrics"]["static_limitations_hit"] = list(m.static_limitations_hit)
+    # Disclosure granularity (R3): fixed at generation time in scan_egress,
+    # rendered read-only here. severity is the deterministic verdict x
+    # granularity lookup from data/severity-map.json; "N/A" is the explicit
+    # value for combinations that cannot arise (a declared verdict with no
+    # host naming), never an empty cell.
+    out["metrics"]["granularity"] = m.granularity
+    out["metrics"]["disclosure_quote"] = m.disclosure_quote
+    out["metrics"]["match_rule"] = m.match_rule
+    try:
+        out["severity"] = severity_for(egress.verdict, m.granularity)
+    except KeyError:
+        out["severity"] = "N/A"
     out["host_disclosures"] = [
         {"host": d.host, "kind": d.kind, "inferred": d.inferred, "negated": d.negated}
         for d in m.host_disclosures

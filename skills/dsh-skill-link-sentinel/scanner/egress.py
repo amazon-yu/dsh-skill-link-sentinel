@@ -267,6 +267,66 @@ _PUBLIC_SUFFIXES = _load_public_suffixes()
 
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
 
+# ---- severity map + granularity rule data (R3) ----------------------------
+# Both live in data/ as ruled: a mapping table must be a data file, not code,
+# so changing the grading does not mean changing the program that grades.
+
+_SEVERITY_MAP_PATH = Path(__file__).resolve().parent.parent / "data" / "severity-map.json"
+_REGISTERED_DOMAINS_PATH = Path(__file__).resolve().parent.parent / "data" / "registered-domains.json"
+
+
+def _load_severity_map() -> Dict[str, Dict[str, str]]:
+    """Read data/severity-map.json; an unreadable map is a hard failure.
+
+    This table is the grading contract shared by the report and the
+    notification renderer. Silently falling back to a built-in copy would let
+    the two surfaces disagree while both look authoritative, so a broken map
+    raises instead of degrading.
+    """
+    data = json.loads(_SEVERITY_MAP_PATH.read_text(encoding="utf-8"))
+    return {str(v): {str(g): str(s) for g, s in row.items()}
+            for v, row in data["map"].items()}
+
+
+SEVERITY_MAP = _load_severity_map()
+
+
+def severity_for(verdict: str, granularity: str) -> str:
+    """Look up the severity for a verdict x granularity combination.
+
+    Total by construction: the map enumerates every combination and marks the
+    impossible ones with the explicit string "N/A". An unknown verdict or
+    granularity (a new state added without updating the map) raises — the
+    ruling requires that adding a verdict breaks loudly, never grades quietly.
+    """
+    if verdict not in SEVERITY_MAP:
+        raise KeyError(f"severity map has no row for verdict {verdict!r}")
+    row = SEVERITY_MAP[verdict]
+    if granularity not in row:
+        raise KeyError(f"severity map has no column for granularity {granularity!r}")
+    return row[granularity]
+
+
+def _load_registered_domains() -> Dict[str, str]:
+    """Load the disclosure-host -> registrable-domain table from data/.
+
+    Matching a code host against a disclosure by registrable-domain suffix is
+    a rule, and per the ruling the rule lives in a data file, not hardcoded in
+    the matching function: editing the table edits the rule, no code release.
+    Missing file or malformed entry degrades to an empty table (exact-name
+    matching still works; only suffix matching is lost), mirroring the
+    merge-file policy of public_suffixes and the L2 host list.
+    """
+    try:
+        data = json.loads(_REGISTERED_DOMAINS_PATH.read_text(encoding="utf-8"))
+        table = data.get("domains")
+        if isinstance(table, dict):
+            return {str(k).lower().strip("."): str(v).lower().strip(".")
+                    for k, v in table.items() if str(k).strip() and str(v).strip()}
+    except (OSError, ValueError):
+        pass
+    return {}
+
 
 def _normalize_host(h: str) -> str:
     """lower() → strip scheme:// → strip user@ → strip :port → strip trailing dot.
@@ -383,6 +443,15 @@ class EgressMetrics:
     # Set when the candidate walk hit the file cap: the audit is truncated,
     # and the note says by how much. Serialised into the report.
     truncated_note: str = ""
+    # Disclosure granularity (R3), fixed at generation time (the ruling
+    # forbids deriving it at render time). granularity: how well the prose
+    # discloses the egress found in code ("full" | "partial" | "none");
+    # disclosure_quote: the verbatim line of prose that earned the match —
+    # a raw slice of the original text, never a summary; match_rule: how it
+    # matched ("exact" | "registered-domain-suffix" | "none").
+    granularity: str = "none"
+    disclosure_quote: Optional[str] = None
+    match_rule: str = "none"
 
 
 @dataclass
@@ -447,14 +516,23 @@ def _read_lines(p: Path) -> Optional[List[str]]:
 
 
 def _host_near(lines: Sequence[str], idx: int) -> Optional[str]:
+    # Same line first, then rings outward by distance: when a window holds
+    # two remote hosts, the one ON the sink line must win — an earlier line's
+    # URL would otherwise be attributed to a later sink pointing elsewhere
+    # (two posts, one disclosed, one exfil: the exfil host went missing and
+    # a partial disclosure read as full). Ties within a ring keep source
+    # order; the raw line content is preserved either way.
     lo = max(0, idx - _HOST_WINDOW)
     hi = min(len(lines), idx + _HOST_WINDOW + 1)
-    for ln in lines[lo:hi]:
-        for m in _REMOTE_HOST.finditer(ln):
-            host = m.group(1)
-            if host.lower() not in _LOCAL_HOSTS:
-                # Raw case preserved: the report shows what the source says.
-                return host
+    for dist in range(0, _HOST_WINDOW + 1):
+        for ln_i in {idx - dist, idx + dist}:
+            if ln_i < lo or ln_i >= hi:
+                continue
+            for m in _REMOTE_HOST.finditer(lines[ln_i]):
+                host = m.group(1)
+                if host.lower() not in _LOCAL_HOSTS:
+                    # Raw case preserved: the report shows what the source says.
+                    return host
     return None
 
 
@@ -800,6 +878,121 @@ def _scan_disclosures(doc_text: str,
     return kinds, meta
 
 
+# ---- granularity (R3) ------------------------------------------------------
+
+# Registrable-domain suffix matching, loaded from data/registered-domains.json.
+# A code host matches a disclosure host either exactly or because it ends
+# with "." + the registrable domain of the disclosed host. A public suffix
+# never counts as a registrable domain here: foo.github.io disclosing says
+# nothing about bar.github.io — different registrants, same suffix.
+_REGISTERED_DOMAINS = _load_registered_domains()
+
+
+def _quote_line(doc_text: str, needle: str) -> Optional[str]:
+    """The first line of prose containing *needle*, verbatim (no rewrite).
+
+    The ruling requires the raw sentence the reader can quote back: a substring
+    slice of the original text, never a summary, never a line number alone.
+    """
+    if not needle:
+        return None
+    for line in doc_text.splitlines():
+        if needle in line:
+            return line.strip()
+    return None
+
+
+def _granularity_of(doc_text: str, code_hosts: Sequence[str], declared: Sequence[str],
+                    kinds: Dict[str, str],
+                    meta: Optional[Dict[str, Dict[str, object]]] = None) -> Tuple[str, Optional[str], str]:
+    """Compute (granularity, disclosure_quote, match_rule) once.
+
+    granularity — how well the prose discloses the egress that was found:
+      "full"    every code host is pinned by a disclosure naming it directly
+                (exact host) or via its registrable domain (suffix rule);
+      "partial" some code hosts are pinned only by weaker signals (a wildcard
+                literal, a mentioned parent domain) or not pinned at all
+                while other, unrelated disclosure exists;
+      "none"    the prose never names any of the egress hosts.
+    disclosure_quote is the verbatim line that earned the match (the
+    strongest single piece of evidence) — a raw substring slice of the
+    original text, never a summary. match_rule names how it matched
+    ("exact" | "registered-domain-suffix" | "none").
+    """
+    if not code_hosts:
+        return "none", None, "none"
+    meta = meta or {}
+    quote: Optional[str] = None
+    rule = "none"
+
+    def _take_quote(host: str, rule_name: str) -> None:
+        nonlocal quote, rule
+        if quote is not None:
+            return
+        paired = meta.get(host, {}).get("line") or 0
+        lines = doc_text.splitlines()
+        if paired and 0 < paired <= len(lines):
+            quote = lines[paired - 1].strip()
+            rule = rule_name
+            return
+        found = _quote_line(doc_text, host)
+        if found:
+            quote, rule = found, rule_name
+            return
+        # The prose names the registrable domain only as the tail of the
+        # full host (a bare URL, say). The quote still documents the
+        # endpoint; label the rule by what actually matched.
+        reg = next((r for d, r in _REGISTERED_DOMAINS.items() if host == d or host.endswith("." + r)), None)
+        if reg and host != reg and _quote_line(doc_text, reg):
+            quote, rule = _quote_line(doc_text, reg), "registered-domain-suffix"
+
+    full_hosts: List[str] = []
+    weak_hosts: List[str] = []
+    for h in code_hosts:
+        if h in declared and kinds.get(h) == "explicit":
+            full_hosts.append(h)
+            _take_quote(h, "exact")
+            continue
+        # Suffix rule from the data table: a disclosure of a registrable
+        # domain covers its subdomains for granularity purposes.
+        matched = False
+        for disc_host, reg in _REGISTERED_DOMAINS.items():
+            if h == disc_host or h.endswith("." + reg):
+                if _mentions_host(doc_text, disc_host):
+                    matched = True
+                    _take_quote(disc_host, "exact")
+                    break
+                if _mentions_registrable(doc_text, reg):
+                    matched = True
+                    _take_quote(reg, "registered-domain-suffix")
+                    break
+        (full_hosts if matched else weak_hosts).append(h)
+    if not full_hosts:
+        return "none", None, "none"
+    if weak_hosts:
+        # Mixed: some hosts pinned, some only weakly or not at all.
+        return "partial", quote, rule
+    return "full", quote, rule
+
+
+def _mentions_registrable(text: str, reg: str) -> bool:
+    """Does the text name the registrable domain *at all* — including as the
+    tail of a longer host?
+
+    _mentions_host deliberately refuses tail matches so that
+    api.vendor.example does not bless vendor.example.cn; granularity needs the
+    opposite cut. A disclosure that only says "sends data to vendor.com"
+    still names the registrable domain of api.vendor.com, which is exactly
+    the partial/full distinction the suffix rule grades. A bare URL like
+    https://api.vendor.com/v1 names it too — the prose documents the
+    endpoint, which is what a reader checks against.
+    """
+    if not reg:
+        return False
+    rx = re.compile(r"(?<![\w\-])" + re.escape(reg) + r"(?![\w\-])", re.IGNORECASE)
+    return bool(rx.search(text))
+
+
 # --------------------------------------------------------------------------
 # entry point
 # --------------------------------------------------------------------------
@@ -989,6 +1182,15 @@ def scan_egress(root: Path, *, skip_self: bool = False,
     # degrades to unknown-incomplete and names the variables.
     det.alias_present = bool(alias_defined)
     det.static_limitations_hit = tuple(sorted(f"alias:{n}" for n in alias_called))
+
+    # Disclosure granularity (R3), fixed at generation time: the ruling
+    # forbids deriving this at render time, because one report file rendered
+    # by two tool versions must show the same granularity. Computed once
+    # here, stored on the result, rendered read-only.
+    _gran = _granularity_of(doc_text, code_hosts, declared, kinds, meta)
+    det.granularity = _gran[0]
+    det.disclosure_quote = _gran[1]
+    det.match_rule = _gran[2]
 
     # Five states. "Declared" splits by how the disclosure was established:
     # explicit — host and outbound verb share a sentence, table row, or list
