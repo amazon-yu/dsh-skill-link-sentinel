@@ -290,7 +290,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 72 个用例，从仓库根运行
+python tests.py          # 73 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、端到端全流程。
@@ -316,7 +316,7 @@ skills/dsh-skill-link-sentinel/
     main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
   data/l2_hosts.json          外挂 L2 主机表
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      72 用例
+tests.py                      73 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。

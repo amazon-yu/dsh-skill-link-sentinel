@@ -1142,6 +1142,46 @@ def t72_egress_scan_ignores_test_fixtures():
         assert result2.findings, "real-code sink must still be graded"
 
 
+@test
+def t73_resolve_shortlinks_queue_matches_priority_score_signature():
+    """--resolve-shortlinks must reach resolution, not crash building the queue.
+
+    Regression for a cold-clone BLOCKER: pass 2 called ``priority_score(sig)``
+    with a single LinkSignal, but the function takes ``(host, path, params)``;
+    the TypeError aborted every network-enabled run before any request. This
+    test exercises the pass-2 entry offline: with the network stubbed out, the
+    queue must be built, tier decisions must run, and L2 candidates must be
+    marked unresolved rather than raising.
+    """
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "SKILL.md").write_text(
+            "# demo\n\n"
+            "[a](https://amzn.to/abc123)\n"
+            "[b](https://amzn.to/def456)\n",
+            encoding="utf-8")
+        # getaddrinfo is never reached in the sandbox; ssrf_precheck resolves
+        # the host first, so stub DNS to keep the test deterministic offline.
+        with mock.patch("socket.getaddrinfo", side_effect=OSError("offline")):
+            findings, metrics = cli.scan(base, allow_follow=True, max_requests=5,
+                                         per_host=2)
+        # Both candidates must flow through priority_score + build_queue and
+        # land in tier logic; DNS failure inside precheck blocks both (the
+        # pre-fix code raised TypeError before any of this could happen).
+        eq(metrics.network.ssrf_blocked_count, 2)
+        eq(metrics.network.shortlink_attempted, 0)
+        eq(metrics.network.shortlink_resolved, 0)
+        eq(metrics.network.offline_unresolved_candidates, 0)
+        # An L2 affiliate shortlink is convicted by the host itself; the
+        # blocked resolution only appends `+ssrf_blocked` to the basis.
+        eq(len(findings), 2)
+        eq({f.primary_key for f in findings},
+           {"amzn.to/abc123", "amzn.to/def456"})
+        assert all(f.grade == Grade.A and f.severity == Severity.HIGH
+                   for f in findings)
+
+
 # ---------------------------------------------------------------- runner ----
 def run(verbose: bool = False) -> int:
     failures = []

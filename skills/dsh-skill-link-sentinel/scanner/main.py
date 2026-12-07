@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
@@ -177,7 +178,25 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
     resolved_map: dict = {}
     unresolved_offline: List[LinkSignal] = []
     if allow_follow and candidates:
-        queue = build_queue([(priority_score(s), i, s) for i, s in enumerate(candidates)])
+        # A nested skills/<name>/SKILL.md is as much an entry point as the
+        # root one, so match on the basename, not the whole relative path.
+        is_skill_md = {id(s): s.source_file.endswith("SKILL.md") for s in candidates}
+        repeated: Counter = Counter((s.host, s.path) for s in candidates)
+        queue = build_queue(
+            [
+                (
+                    priority_score(
+                        s.host,
+                        s.path,
+                        s.params,
+                        source_is_skill_md=is_skill_md[id(s)],
+                        repeated=repeated[(s.host, s.path)],
+                    ),
+                    (i, s),
+                )
+                for i, s in enumerate(candidates)
+            ]
+        )
         budget = Budget(max_requests=max_requests, per_host=per_host, remaining=max_requests)
         used: dict = {}
         for item in queue:
