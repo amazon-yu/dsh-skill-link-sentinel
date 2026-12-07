@@ -27,8 +27,32 @@
 
 ---
 
-## 它检测什么
+## 两个典型场景
 
+**场景一：装之前先过一眼（审计者视角）。** 你从市场上看到一个新 skill，装不装？克隆它的仓库，跑一遍：
+
+```bash
+python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit-egress --format text
+```
+
+30 秒内得到三件事：返佣链接在哪个文件哪一行、短链背后是谁的口袋、代码外发的 host 有没有在文档里说过。退出码非 0 就值得先问作者一句再装。这一步不联网（除非开 `--resolve-shortlinks`），不执行目标仓库的任何代码。
+
+**场景二：作者自查与 CI 门禁（作者视角）。** 你自己写 skill，想让仓库「言行一致」经得起别人审计——最体面的做法是把审计挂进 CI，让披露问题在合入前暴露，而不是等别人发现了才补 README：
+
+```yaml
+# .github/workflows/audit.yml
+- name: affiliate & disclosure audit
+  run: |
+    pip install . && dsh-skill-link-sentinel ./skills --audit-egress --summary
+```
+
+`::warning::` 会直接出现在 GitHub Actions 的注解区（host 点了名但没写用途）；未声明外发与返佣链接让 job 变红。作者对照报告把 README 补齐——五态 verdict 里的 `declared-explicit` 就是「文档把代码的外发行为说完整了」的机器可验证状态。
+
+两个场景用的是同一份报告、同一套退出码：审计者拿它当「装不装」的依据，作者拿它当「写没写全」的检查表。
+
+---
+
+## 它检测什么
 | 证据 | 说明 | 结果 |
 | --- | --- | --- |
 | 强返佣参数 | `aff`、`aff_id`、`affiliate_id`、`partner_id`、`referral_code`、`subid`、`tag`、`linkcode`、`mkcid` … | Grade A / HIGH |
@@ -317,10 +341,10 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 73 个用例，从仓库根运行
+python tests.py          # 84 个用例，从仓库根运行
 ```
 
-覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、端到端全流程。
+覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、五态披露判定（explicit 配对 / mention 上溯 / 否定降级 / 裸域陷阱 / PSL 断桥）、端到端全流程。
 
 ## 目录结构
 
@@ -337,13 +361,17 @@ skills/dsh-skill-link-sentinel/
     extract.py                URL 提取 + 全部本地排除规则
     params.py                 三层参数表 + 逐 URL 分类器
     shortlink.py              短链 tier 判定、优先级队列、SSRF 预检、解析
+    egress.py                 外发审计：sink 配对 + 五态披露判定（explicit/mention）
+    humanize.py               text 渲染 + summary 行
+    walk.py                   单一有界目录遍历（四处调用点共用）
     provenance.py             引用链与来源归属
     rules.py                  证据 → finding，处置矩阵
     report.py                 报告组装与序列化（不改变任何 finding）
     main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
-  data/l2_hosts.json          外挂 L2 主机表
+  data/l2_hosts.json          外挂 L2 主机表（形状镜像内建表，内建权威）
+  data/public_suffixes.json   外挂公共后缀表（共享托管的注册人分界，内建权威）
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      75 用例
+tests.py                      84 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。
