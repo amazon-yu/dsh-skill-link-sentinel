@@ -755,6 +755,52 @@ def t54_undeclared_egress_raises_the_exit_code_without_claiming_a_link():
         eq(rep["summary"]["findings"], 0)
 
 
+# ------------------------------------------------------- invocation paths ----
+@test
+def t55_module_imports_from_any_cwd():
+    """`python -m scanner` must work from the repo root, not only the skill dir.
+
+    Regression: importing `scanner` from a directory that is not on sys.path
+    raised `No module named scanner`. The package now self-heals its path, so
+    both the in-process import used here and a subprocess `-m` run succeed.
+    """
+    import importlib
+    healed = importlib.import_module("scanner._bootstrap")
+    # After import, the package's parent dir must be on sys.path so that a
+    # subprocess `python -m scanner` launched from anywhere can find it.
+    assert str(SKILL_ROOT) in sys.path, sys.path
+    assert healed.PACKAGE_PARENT == SKILL_ROOT
+
+
+@test
+def t56_script_style_main_runs_from_repo_root():
+    """`python skills/dsh-skill-link-sentinel/scanner/__main__.py` works anywhere.
+
+    Script mode puts the *scanner dir* at sys.path[0], which would shadow the
+    stdlib `types` module (our types.py) and crash dataclasses. The entry
+    point must scrub its own directory from sys.path before importing.
+    """
+    import subprocess
+    r = subprocess.run(
+        [sys.executable, str(SKILL_ROOT / "scanner" / "__main__.py"), "--help"],
+        capture_output=True, text=True,
+    )
+    eq(r.returncode, 0)
+    assert "dsh-skill-link-sentinel" in r.stdout, r.stdout + r.stderr
+
+
+@test
+def t57_dash_m_from_skill_dir_still_works():
+    """The historical invocation `cd skill-root && python -m scanner` is intact."""
+    import subprocess
+    r = subprocess.run(
+        [sys.executable, "-m", "scanner", "--help"],
+        capture_output=True, text=True, cwd=str(SKILL_ROOT),
+    )
+    eq(r.returncode, 0)
+    assert "--fail-on" in r.stdout, r.stdout + r.stderr
+
+
 # ---------------------------------------------------------------- runner ----
 def run(verbose: bool = False) -> int:
     failures = []
