@@ -22,3 +22,9 @@ dsh-skill-link-sentinel = "scanner.main:main"
 [tool.setuptools]
 package-dir = { "" = "skills/dsh-skill-link-sentinel" }
 packages = ["scanner"]
+
+# severity-map.json / registered-domains.json are imported at module load
+# (egress.py) and the loader hard-fails on a missing table, so they must ship
+# in the wheel next to scanner/ (../data relative to the package).
+[tool.setuptools.package-data]
+scanner = ["../data/severity-map.json", "../data/registered-domains.json"]
