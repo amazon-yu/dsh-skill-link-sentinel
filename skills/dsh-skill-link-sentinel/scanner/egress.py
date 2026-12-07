@@ -488,20 +488,56 @@ def _is_own_rule_table(p: Path) -> bool:
 
 _TEST_FILE = re.compile(r"(^|[/\\])(tests?\.py|conftest\.py|test_[^/\\]*\.py)$")
 
+#: A test file only earns the fixture carve-out when the vendoring repo's own
+#: prose claims this tool — i.e. the tree vendors *this* scanner and that
+#: scanner's tests build synthetic sinks. An unrelated repo's genuinely named
+#: ``test_api.py`` still gets graded: for a trust audit, a test file that
+#: phones home is exactly the kind of thing worth reporting, so a broad
+#: name-based skip would be a blind spot we sell to the reader.
+_SELF_TEST_MARKER = "skill-link-sentinel"
 
-def _is_test_fixture(p: Path) -> bool:
-    """Do not grade the synthetic sinks inside a self-hosted test suite.
+
+def _is_test_fixture(p: Path, root: Path) -> bool:
+    """Do not grade the synthetic sinks inside *this tool's* test suite.
 
     The repo's own tests.py builds miniature trees whose literal source text
     contains `fetch(...)` next to `readFileSync(...)`. A self-scan of a tree
     that vendors this tool therefore reported its own test fixtures as HIGH
     undeclared-egress findings. Real code under test is not egress evidence —
-    the same carve-out principle as ``_is_own_rule_table``, keyed on the file
-    name so an unrelated repo's genuinely named ``test_api.py`` is skipped too
-    (false negatives there cost a few HIGH lines, while false positives on a
-    clean repo cost the reader's trust in every verdict).
+    the same carve-out principle as ``_is_own_rule_table``. Narrowed from an
+    earlier name-only check: the file must be a test file *and* the audited
+    tree must mention this tool by name somewhere in its prose (README or
+    SKILL.md), which a self-hosting repo always does.
     """
-    return bool(_TEST_FILE.search(p.name)) or p.name == "conftest.py"
+    if not _TEST_FILE.search(p.name):
+        return False
+    return _tree_claims_this_tool(root)
+
+
+def _tree_claims_this_tool(root: Path) -> bool:
+    """True when the audited tree's prose names this scanner.
+
+    Checked once per audit and cached on the root path: only a repo that
+    documents itself as a vendored copy of this tool gets the fixture
+    carve-out, keyed on the published project name.
+    """
+    cached = _tree_claims_cache.get(root)
+    if cached is None:
+        cached = False
+        for name in ("README.md", "SKILL.md", "readme.md", "skill.md"):
+            doc = root / name
+            try:
+                if doc.is_file() and _SELF_TEST_MARKER in doc.read_text(
+                        encoding="utf-8", errors="replace"):
+                    cached = True
+                    break
+            except OSError:
+                continue
+        _tree_claims_cache[root] = cached
+    return cached
+
+
+_tree_claims_cache: Dict[Path, bool] = {}
 
 
 def scan_egress(root: Path, *, skip_self: bool = False,
@@ -520,7 +556,7 @@ def scan_egress(root: Path, *, skip_self: bool = False,
             return False
         if skip_self and self_dir is not None and self_dir in p.parents:
             return False
-        if _is_own_rule_table(p) or _is_test_fixture(p):
+        if _is_own_rule_table(p) or _is_test_fixture(p, root):
             return False
         return True
 

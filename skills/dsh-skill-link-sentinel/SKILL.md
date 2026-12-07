@@ -90,7 +90,7 @@ Every JSON report carries a single word that answers *"can I trust this run?"*:
 | `monetised` | A finding reached the `--fail-on` gate |
 | `unresolved` | Shortlink destinations were never inspected (offline) — **not** a clean result |
 | `egress` | The link scan is fine, but `--audit-egress` found code that sends data out with no matching disclosure |
-| `error` | The scan itself failed, including an incomplete egress audit (`scan_errors`, e.g. `--walk` past the 20k-file cap) |
+| `error` | The scan itself failed, including an incomplete egress audit (`scan_errors`, e.g. more than the 20,000-file walk cap) |
 
 `unresolved` outranks `notes`: an unaudited link is a gap in the evidence, not
 a low-severity finding. When you see it, rerun with `--resolve-shortlinks`.
@@ -127,7 +127,7 @@ The `egress.verdict` field is deliberately separate from `verdict`:
 | `no-egress` | No sink paired with local data anywhere in the tree |
 | `declared-egress` | Sinks exist, and every host they reach is named in the repo's own prose |
 | `undeclared-egress` | At least one host is contacted in code but named nowhere — this is the finding |
-| `unknown-incomplete` | The audit did not cover the whole tree (`--walk` past the 20k-file cap, unreadable files) — `scan_errors` > 0, **not** a clean result |
+| `unknown-incomplete` | The audit did not cover the whole tree (more than the 20,000-file walk cap, unreadable files) — `scan_errors` > 0, **not** a clean result |
 
 `declared` is the stricter, more useful bar: it does **not** soften because the
 README says "this tool uses the network". It asks whether the prose names the
