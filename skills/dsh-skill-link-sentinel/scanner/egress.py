@@ -81,6 +81,16 @@ _SINKS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("py-requests", re.compile(r"(?<![\w.$])requests\.(?:post|put|patch|get|request)\s*\(")),
     ("py-httpx", re.compile(r"(?<![\w.$])httpx\.(?:post|put|patch|get|stream|request)\s*\(")),
     ("py-urlopen", re.compile(r"(?<![\w$])urlopen\s*\(|urllib\.request\.(?:urlopen|Request|urlretrieve)\s*\(")),
+    # First-class form misses (Doubao review R6): the standard library's
+    # connection classes and urllib3's pool are just as enumerable as
+    # urlopen was. Each entry carries both the fully-qualified form and the
+    # bare name left by `from x import Y` — the lookbehind keeps the bare
+    # alternative from double-matching the qualified one.
+    ("py-http-conn", re.compile(r"http\.client\.(?:HTTPS?Connection)\s*\(|(?<![\w.$])(?:HTTPS?Connection)\s*\(")),
+    ("py-urllib3", re.compile(r"urllib3\.PoolManager\s*\(|(?<![\w.$])PoolManager\s*\(")),
+    # Raw sockets (README's scannable list names socket.create_connection
+    # explicitly — the pattern must exist for that claim to be true).
+    ("py-socket", re.compile(r"(?<![\w.$])socket\.(?:create_connection|socket)\s*\(")),
     ("py-session", re.compile(r"\.session\.(?:post|put|patch)\s*\(")),
     ("curl", re.compile(r"(?<![\w-])curl\s+[-A-Za-z]")),
     ("wget", re.compile(r"(?<![\w-])wget\s+[-A-Za-z]")),
@@ -414,6 +424,25 @@ def _host_near(lines: Sequence[str], idx: int) -> Optional[str]:
     return None
 
 
+# Connection constructors (http.client.HTTP(S)Connection, socket.create_
+# connection) take the destination as a bare quoted hostname, not a URL —
+# the URL regex above cannot see it. This fallback only runs for those
+# constructor sinks, so ordinary code with quoted strings nearby keeps the
+# old (conservative) no-host behaviour.
+_QUOTED_HOST = re.compile(r"[\'\"]([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})[\'\"]")
+_CONSTRUCTOR_SINKS = {"py-http-conn", "py-socket"}
+
+
+def _quoted_host_near(lines: Sequence[str], idx: int) -> Optional[str]:
+    lo = max(0, idx - _HOST_WINDOW)
+    hi = min(len(lines), idx + _HOST_WINDOW + 1)
+    for ln in lines[lo:hi]:
+        m = _QUOTED_HOST.search(ln)
+        if m and m.group(1).lower() not in _LOCAL_HOSTS:
+            return m.group(1)
+    return None
+
+
 def _nearest(target: int, candidates: Sequence[Tuple[int, str, str]]) -> Optional[Tuple[int, str, str]]:
     best = None
     for cand in candidates:
@@ -454,6 +483,8 @@ def _analyse_file(rel: str, lines: Sequence[str]) -> Tuple[List[EgressHit], Dict
     # ---- rule 1: local content on the way to a sink ----
     for si, rule, text in sinks:
         host = _host_near(lines, si)
+        if host is None and rule in _CONSTRUCTOR_SINKS:
+            host = _quoted_host_near(lines, si)
         partner = _nearest(si, content_reads)
         if partner is not None:
             hits.append(EgressHit(
