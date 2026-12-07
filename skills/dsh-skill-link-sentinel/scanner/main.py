@@ -43,6 +43,7 @@ from .types import (
 
 _TEXT_SUFFIXES = {".md", ".markdown", ".mdown", ".txt", ".rst"}
 _MAX_BYTES = 2 * 1024 * 1024
+_MAX_FILES = 20_000  # walk cap: report the skip count rather than scan unbounded trees
 
 
 def _self_dir(root: Path) -> Optional[Path]:
@@ -57,16 +58,27 @@ def _self_dir(root: Path) -> Optional[Path]:
     return None
 
 
-def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int]:
+def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int, int]:
+    """Collect candidate text files, capped at `_MAX_FILES`.
+
+    A repo that front-loads the walk with a hundred-thousand-file directory
+    must not pin the scanner's memory: traversal stops early and every file
+    past the cap is counted into `errors`, which `scan()` surfaces as
+    `metrics.deterministic.files_skipped_cap` — reported, not silent.
+    """
     self_dir = _self_dir(root) if skip_self else None
     files: List[Path] = []
-    seen = errors = 0
+    seen = errors = cap_skipped = 0
     for p in sorted(root.rglob("*")):
         if not p.is_file():
             continue
         if self_dir is not None and self_dir in p.parents:
             continue
         if p.suffix.lower() not in _TEXT_SUFFIXES:
+            continue
+        if len(files) >= _MAX_FILES:
+            errors += 1  # cap reached: the skip is a scan truncation
+            cap_skipped += 1
             continue
         try:
             if p.stat().st_size > _MAX_BYTES:
@@ -77,7 +89,7 @@ def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int]
             continue
         files.append(p)
         seen += 1
-    return files, seen, errors
+    return files, seen, errors, cap_skipped
 
 
 def _read(p: Path) -> Optional[str]:
@@ -96,10 +108,11 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
 
     l2_hosts, _meta = load_l2_hosts(l2_path)
     index = build_skill_index(root)
-    files, _outside, read_errors = _walk(root, skip_self=skip_self)
-
     det = DetMetrics()
     net = NetworkMetrics()
+    files, _outside, read_errors, cap_skipped = _walk(root, skip_self=skip_self)
+    det.read_errors = read_errors
+    det.files_skipped_cap = cap_skipped
     scan_errors = read_errors
 
     signals: List[LinkSignal] = []

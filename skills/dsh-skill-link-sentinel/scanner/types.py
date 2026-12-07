@@ -145,6 +145,8 @@ class DetMetrics:
     provenance_cycles: int = 0
     provenance_truncated: int = 0
     vendored_hit_count: int = 0
+    files_skipped_cap: int = 0  # walk stopped at _MAX_FILES; these candidates were never read
+    read_errors: int = 0  # files skipped for size/OSError, visible instead of silent
 
 
 @dataclass

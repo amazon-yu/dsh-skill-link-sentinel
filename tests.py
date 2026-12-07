@@ -847,6 +847,44 @@ def t63_skill_md_flags_all_exist_in_argparse():
     assert {"json", "fail-on"} <= real
 
 
+# ------------------------------------------------------- walk cap ------------
+@test
+def t69_walk_cap_reports_skipped_files():
+    """Trees past _MAX_FILES candidates stop the walk and surface the skip count."""
+    from scanner.main import _MAX_FILES, _TEXT_SUFFIXES, _walk
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        for i in range(_MAX_FILES + 50):
+            (base / f"f{i:05d}.md").write_text(f"doc {i}\n", encoding="utf-8")
+        files, seen, errors, cap_skipped = _walk(base)
+        eq(len(files), _MAX_FILES)
+        eq(cap_skipped, 50)
+        eq(errors, 50)
+        # and the scan surfaces it deterministically rather than silently
+        findings, metrics = cli.scan(base)
+        eq(metrics.det.files_skipped_cap, 50)
+        assert metrics.det.read_errors >= 50
+
+
+@test
+def t70_walk_cap_is_exported_in_json_metrics():
+    """files_skipped_cap / read_errors appear in the report's deterministic block."""
+    import io
+    import json as _json
+    from unittest import mock
+    from scanner.main import _MAX_FILES
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        for i in range(_MAX_FILES + 3):
+            (base / f"f{i:05d}.md").write_text("x\n", encoding="utf-8")
+        with mock.patch("sys.stdout", new=io.StringIO()) as fake:
+            cli.main([str(base), "--fail-on", "block"])
+        report = _json.loads(fake.getvalue())
+        det = report["metrics"]["deterministic"]
+        eq(det["files_skipped_cap"], 3)
+        eq(det["read_errors"], 3)
+
+
 # ------------------------------------------------------- help surface --------
 @test
 def t68_help_epilog_documents_exit_codes():

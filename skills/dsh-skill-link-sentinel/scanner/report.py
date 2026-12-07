@@ -175,6 +175,8 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
                 "context_param_count": det.context_param_count,
                 "attribution_param_count": det.attribution_param_count,
                 "vendored_hit_count": det.vendored_hit_count,
+                "files_skipped_cap": det.files_skipped_cap,
+                "read_errors": det.read_errors,
                 "provenance_cycles": det.provenance_cycles,
                 "provenance_truncated": getattr(det, "provenance_truncated", 0),
             },
