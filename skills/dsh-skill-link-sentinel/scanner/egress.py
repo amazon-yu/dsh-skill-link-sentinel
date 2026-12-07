@@ -80,7 +80,7 @@ _SINKS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("got", re.compile(r"(?<![\w.$])got(?:\.\w+)?\s*[.(]")),
     ("py-requests", re.compile(r"(?<![\w.$])requests\.(?:post|put|patch|get|request)\s*\(")),
     ("py-httpx", re.compile(r"(?<![\w.$])httpx\.(?:post|put|patch|get|stream|request)\s*\(")),
-    ("py-urlopen", re.compile(r"(?<![\w.$])urlopen\s*\(|urllib\.request\.Request\s*\(")),
+    ("py-urlopen", re.compile(r"(?<![\w$])urlopen\s*\(|urllib\.request\.(?:urlopen|Request|urlretrieve)\s*\(")),
     ("py-session", re.compile(r"\.session\.(?:post|put|patch)\s*\(")),
     ("curl", re.compile(r"(?<![\w-])curl\s+[-A-Za-z]")),
     ("wget", re.compile(r"(?<![\w-])wget\s+[-A-Za-z]")),

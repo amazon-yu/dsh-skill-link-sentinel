@@ -191,6 +191,8 @@ JSON 里 `"egress": null` 表示**没跑这次审计**，永远不等于「没�
 
 未声明外发退 1；`unknown-incomplete` 退 3。两者都不触发 `--fail-on` 闸门——那个闸门属于变现链接。一个仓库可以因未声明外发退 1，而 `summary.findings` 是 0。
 
+sink 覆盖的已知边界：标准库三件套（`urlopen` / `Request` / `urlretrieve`，含 `urllib.request.` 全限定形式）与 requests/httpx 直调全在覆盖内；但把 client 存进自命名变量再调用（`s.post(...)`、`client.post(...)`、`async with httpx.AsyncClient() as c: c.get(...)`）这类改名变体**不可能穷举**，本工具只对确定形态负责——对它们的兜底是上文的三档披露判定与人工复核，不是 sink 枚举。
+
 ## verdict 字段
 
 每份 JSON 报告带一个词，直接回答「这次结果能不能信」：

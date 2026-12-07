@@ -174,6 +174,12 @@ reported independently.
 `"egress": null` in the JSON means the audit did not run — it never means "no
 egress found". Do not read a missing block as a clean result.
 
+Known sink-coverage boundary: the standard-library trio (`urlopen` / `Request`
+/ `urlretrieve`, including fully-qualified `urllib.request.` forms) and direct
+requests/httpx calls are covered; client instances renamed into local
+variables (`s.post(...)`, `client.post(...)`) cannot be enumerated exhaustively
+— the three-tier disclosure judgment above is the backstop, not sink counting.
+
 Findings are pinned to `file:line` and carry their grade, severity, the rule
 that fired, and a `paired_with` pointer to the sink they were matched against,
 so a finding can be argued with rather than believed.
