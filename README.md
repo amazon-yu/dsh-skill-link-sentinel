@@ -83,6 +83,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py [root]
     --top N                  text 模式最多列 N 条发现，默认 20
     --no-color               text 模式禁用 ANSI 颜色
     --summary                只打一行 sentinel: verdict (N links, ...)，CI 友好
+    --compact                JSON 压成单行（CI 日志友好），优先于 --format text
 ```
 
 `--resolve-shortlinks` 是这个工具唯一会碰网络的地方，默认关闭。开启后走 SSRF 预检（`ssrf_precheck`）：只放行 80/443/8080/8443，拒绝私有网段、回环、链路本地与 `169.254.0.0/16`，并且有总预算与单主机预算双重上限，预算耗尽时高优先级候选记 `budget_exhausted_high_priority` 而不是静默跳过。
@@ -256,13 +257,29 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
 - **L2 表是人工策展**：新的联盟短链域名出现后需要更新 `data/l2_hosts.json`。
 - **形态学规则会给出假阳性**：`partner-track.net` 这类命中是靠词形，不是靠官方名单；这类结果在 metrics 里单独计数，建议人工复核。
 - **只扫 Markdown**：`SKILL.md` 及其引用的 `.md`；不解析 PDF、HTML、二进制附件。
+- **目录遍历上限 2 万个候选文件**：超过即停走并把它记进 `metrics.deterministic.files_skipped_cap`——报告会承认「没扫完」，不会假装干净。
+
+## CI 集成
+
+CI 日志是多行的坟场——一条 pretty JSON 报告会散落十几行，上下游 grep 不到。两个为机器准备的出口：
+
+```bash
+# 一行汇总，接 grep / 正则最稳
+python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --summary
+# sentinel: monetised (12 links, 3 monetised, egress=n/a)
+
+# 完整报告压成单行 JSON，数据与 pretty 形式完全一致，可 jq
+python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .verdict
+```
+
+退出码与 `--fail-on` 闸门见上表；`--compact` 的单行输出与默认 pretty JSON 逐字段一致（有测试钉住这一等价）。
 
 ## 测试
 
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 63 个用例，从仓库根运行
+python tests.py          # 71 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、端到端全流程。
@@ -288,7 +305,7 @@ skills/dsh-skill-link-sentinel/
     main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
   data/l2_hosts.json          外挂 L2 主机表
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      63 用例
+tests.py                      71 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。
