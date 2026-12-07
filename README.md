@@ -36,31 +36,34 @@
 只需要 Python 3.10+（无第三方依赖）。
 
 ```bash
-git clone <repo> skill-link-sentinel
-cd skill-link-sentinel
+git clone https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel.git
+cd dsh-skill-link-sentinel
 
 # 扫一棵树，人读输出
-python -m scanner /path/to/some-skill
+python skills/skill-link-sentinel/scripts/run.py /path/to/some-skill
 
 # 写 JSON 报告，供 CI 消费
-python -m scanner /path/to/some-skill --json report.json
+python skills/skill-link-sentinel/scripts/run.py /path/to/some-skill --json report.json
 
 # 只输出一行汇总，适合嵌脚本
-python -m scanner /path/to/some-skill --quiet
+python skills/skill-link-sentinel/scripts/run.py /path/to/some-skill --quiet
 ```
 
 不传 `root` 时扫当前目录。
 
+扫描器本体在 `skills/skill-link-sentinel/scanner/`，`scripts/run.py` 只是把该目录放进 `sys.path` 后转发参数，所以从仓库根或从任意目录调用都不用先 `cd`。三个平台脚本等价：`scripts/run.sh`、`scripts/run.ps1`、`scripts/run.cmd`。
+
 ## CLI
 
 ```
-python -m scanner [root]
+python skills/skill-link-sentinel/scripts/run.py [root]
     --json PATH              写 JSON 报告到该路径
     --fail-on {low,warn,block}   退出码闸门，默认 warn
     --resolve-shortlinks     开启短链解析（联网，默认关闭）
     --max-requests N         短链请求总预算，默认 60
     --per-host N             单主机请求预算，默认 4
     --l2-hosts PATH          外挂 L2 主机表，覆盖内建表
+    --self-exclude           扫描自带本工具的仓库时，跳过工具自身的 skill 目录
     --quiet                  只打印汇总行
 ```
 
@@ -71,14 +74,30 @@ python -m scanner [root]
 | 码 | 含义 |
 | --- | --- |
 | 0 | 无发现 |
-| 1 | 有发现，但未触及闸门 |
+| 1 | 有发现但未触及闸门：未解析短链、弱归因、或落在无人引用文件里的变现链接 |
 | 2 | 触及闸门（默认 `--fail-on warn` 时即出现 warn/block） |
 | 3 | 扫描本身出错 |
+
+**退出 0 只代表「没找到」，不代表「没东西能藏」。** 通用短链（`bit.ly`、`t.co`）离线无法判定去向——主机名本身不含任何信息——因此未解析的短链会以 INFO finding 计入并强制非零退出。对它报 `findings=0` 恰恰是这个工具要防的假干净。
+
+## verdict 字段
+
+每份 JSON 报告带一个词，直接回答「这次结果能不能信」：
+
+| verdict | 含义 |
+| --- | --- |
+| `clean` | 无发现，且没有被漏检的对象 |
+| `notes` | 只有语境类发现，未触及闸门 |
+| `monetised` | 有发现达到 `--fail-on` 闸门 |
+| `unresolved` | 存在离线未解析的短链，**不是**干净结果 |
+| `error` | 扫描本身失败 |
+
+`unresolved` 优先于 `notes`：没审过的链接是证据缺口，不是低危发现。看到它就带 `--resolve-shortlinks` 重跑。
 
 直接用 `$?` 挂进 CI 前置检查即可：
 
 ```bash
-python -m scanner ./skills --fail-on block || { echo "发现返佣链接，阻断合入"; exit 1; }
+python skills/skill-link-sentinel/scripts/run.py ./skills --fail-on block || { echo "发现返佣链接，阻断合入"; exit 1; }
 ```
 
 ## JSON 报告结构
@@ -194,7 +213,7 @@ python -m scanner ./skills --fail-on block || { echo "发现返佣链接，阻�
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 45 个用例
+python tests.py          # 45 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、端到端全流程。
@@ -202,20 +221,25 @@ python tests.py          # 45 个用例
 ## 目录结构
 
 ```
-scanner/
-  __init__.py     只导出类型与版本号
-  __main__.py     python -m scanner 入口
-  types.py        纯数据结构，零依赖（其他模块都依赖它）
-  extract.py      URL 提取 + 全部本地排除规则
-  params.py       三层参数表 + 逐 URL 分类器
-  shortlink.py    短链 tier 判定、优先级队列、SSRF 预检、解析
-  provenance.py   引用链与来源归属
-  rules.py        证据 → finding，处置矩阵
-  report.py       报告组装与序列化（不改变任何 finding）
-  main.py         扫描流水线（pass 1 离线 / pass 2 联网）
-data/
-  l2_hosts.json   外挂 L2 主机表
-tests.py          45 用例
+index.js                      DSH 插件入口：把下面这个 skill 注册给 harness
+package.json                  dsh.bundle → ./cordis.patch.yml
+cordis.patch.yml              插件装载补丁
+skills/skill-link-sentinel/
+  SKILL.md                    技能说明（插件加载面，零执行零联网）
+  scanner/
+    __init__.py               只导出类型与版本号
+    __main__.py               python -m scanner 入口（需该目录在 sys.path 上）
+    types.py                  纯数据结构，零依赖（其他模块都依赖它）
+    extract.py                URL 提取 + 全部本地排除规则
+    params.py                 三层参数表 + 逐 URL 分类器
+    shortlink.py              短链 tier 判定、优先级队列、SSRF 预检、解析
+    provenance.py             引用链与来源归属
+    rules.py                  证据 → finding，处置矩阵
+    report.py                 报告组装与序列化（不改变任何 finding）
+    main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
+  data/l2_hosts.json          外挂 L2 主机表
+  scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
+tests.py                      45 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。

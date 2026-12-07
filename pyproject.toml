@@ -20,4 +20,5 @@ classifiers = [
 skill-link-sentinel = "scanner.main:main"
 
 [tool.setuptools]
+package-dir = { "" = "skills/skill-link-sentinel" }
 packages = ["scanner"]

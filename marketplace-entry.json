@@ -1,0 +1,18 @@
+{
+  "url": "https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel",
+  "name": "yumingxuan675-droid/dsh-skill-link-sentinel",
+  "category": "security",
+  "description": {
+    "en": "Audits a skill repository before you install it, finding affiliate and commission links in its SKILL.md files, separating them from harmless UTM campaign noise, and reporting which links pay whoever shipped the skill.",
+    "zh": "在安装技能前审计它的仓库：在 SKILL.md 文件里找出返佣与佣金链接，与无害的 UTM 渠道参数区分开，并指出哪些链接的收益归技能作者。"
+  },
+  "keywords": [
+    "security",
+    "audit",
+    "affiliate",
+    "shortlink",
+    "monetisation",
+    "skill",
+    "supply-chain"
+  ]
+}

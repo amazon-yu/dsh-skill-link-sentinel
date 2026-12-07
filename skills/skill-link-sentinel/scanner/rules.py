@@ -186,6 +186,54 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None) -
     )
 
 
+def make_unresolved_finding(signal: LinkSignal, reason: str = "offline") -> Finding:
+    """A short link whose destination was never resolved.
+
+    This must produce a finding, not silence. The whole point of the tool is
+    that a shortlink can hide a commission destination behind a clean-looking
+    URL; reporting `findings=0` for an unresolved one would be the exact false
+    clean this scanner exists to prevent. Grade C / INFO / NOTE keeps it below
+    the default gate so it does not cry wolf, but it is present in the report
+    and it forces a non-zero exit.
+    """
+    provenance = signal.provenance or Provenance()
+    if reason == "offline":
+        message = "short link not resolved (offline scan); destination unknown — rerun with --resolve-shortlinks"
+        basis = "shortlink_unresolved_offline"
+    elif reason == "budget":
+        message = "short link not resolved (request budget exhausted); destination unknown"
+        basis = "shortlink_unresolved_budget"
+    elif reason == "ssrf":
+        message = "short link not resolved (target refused: private range or odd port)"
+        basis = "shortlink_unresolved_ssrf"
+    else:
+        message = "short link not resolved; destination unknown"
+        basis = "shortlink_unresolved"
+    disposition = Disposition.NOTE
+    if provenance.vendored:
+        disposition = Disposition.SUPPRESS
+        message += " (from a referenced document)"
+    return Finding(
+        primary_key=primary_key_of(signal),
+        signal_url=signal.url,
+        host=signal.host,
+        source_file=signal.source_file,
+        line=signal.line,
+        grade=Grade.C,
+        severity=Severity.INFO,
+        disposition=disposition,
+        message=message,
+        severity_basis=basis,
+        matched_params=tuple(sorted({p.name for p in signal.params})),
+        tier=signal.tier.value if signal.tier else None,
+        tier_upgraded_from=None,
+        nested_affiliate=False,
+        provenance=provenance,
+        context_downgraded=False,
+        shortlink_resolved_to=None,
+    )
+
+
 def merge_findings(findings: Iterable[Finding]) -> List[Finding]:
     """Merge findings sharing a primary key; keep the harshest disposition."""
     by_key: dict = {}

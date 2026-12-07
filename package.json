@@ -1,0 +1,47 @@
+{
+  "name": "dsh-skill-link-sentinel",
+  "version": "1.0.0",
+  "description": "DSH bundle that registers the skill-link-sentinel skill: audits SKILL.md trees for monetised links and separates them from harmless UTM campaign noise.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "skills/",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "skill",
+    "security",
+    "audit",
+    "affiliate",
+    "shortlink",
+    "monetisation",
+    "supply-chain"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel.git"
+  },
+  "homepage": "https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel#readme",
+  "bugs": {
+    "url": "https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/issues"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {}
+}

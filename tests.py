@@ -19,8 +19,9 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+SKILL_ROOT = HERE / "skills" / "skill-link-sentinel"
+if str(SKILL_ROOT) not in sys.path:
+    sys.path.insert(0, str(SKILL_ROOT))
 
 from scanner import main as cli  # noqa: E402
 from scanner.extract import (  # noqa: E402

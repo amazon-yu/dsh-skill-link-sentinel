@@ -152,6 +152,10 @@ class NetworkMetrics:
     ssrf_blocked_count: int = 0
     unwrap_hit_count: int = 0
     chain_capped: int = 0
+    # Short links seen but never resolved because network resolution was off.
+    # A clean verdict is impossible while this is non-zero: the one link class
+    # that always hides its destination is also the class that pays the author.
+    offline_unresolved_candidates: int = 0
 
 
 @dataclass(frozen=True)

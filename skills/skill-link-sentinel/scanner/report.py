@@ -70,7 +70,30 @@ def _finding_to_dict(f: Finding) -> Dict[str, object]:
     }
 
 
-def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: bool = False) -> Dict[str, object]:
+def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "warn") -> str:
+    """One word that answers "can I trust this result?".
+
+    `clean` is only ever emitted when nothing was found AND nothing was left
+    uninspected. An unresolved short link means the destination was never seen,
+    so the scan is `unresolved`, not clean — that distinction is the whole
+    reason the tool exists.
+    """
+    if metrics.scan_errors > 0:
+        return "error"
+    if metrics.network.offline_unresolved_candidates > 0:
+        return "unresolved"
+    gate = {"low": Disposition.NOTE, "warn": Disposition.WARN, "block": Disposition.BLOCK}.get(
+        fail_on, Disposition.WARN)
+    rank = {Disposition.SUPPRESS: 0, Disposition.NOTE: 1, Disposition.WARN: 2, Disposition.BLOCK: 3}
+    if any(rank[f.disposition] >= rank[gate] for f in findings):
+        return "monetised"
+    if findings:
+        return "notes"
+    return "clean"
+
+
+def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: bool = False,
+                 fail_on: str = "warn") -> Dict[str, object]:
     ordered = sort_findings(findings)
     det = metrics.det
     net = metrics.network
@@ -89,11 +112,17 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
             f"{net.shortlink_unresolved_count} short link candidate(s) stayed unresolved in offline mode; "
             f"they are reported as note, not as cleared"
         )
+    if net.offline_unresolved_candidates > 0:
+        warnings.append(
+            f"{net.offline_unresolved_candidates} short link destination(s) were never inspected (offline); "
+            f"this scan is NOT a clean result — rerun with --resolve-shortlinks to classify them"
+        )
 
     return {
         "tool": "skill-link-sentinel",
         "version": "1.0.0",
         "network_enabled": network_enabled,
+        "verdict": verdict_of(ordered, metrics, fail_on=fail_on),
         "summary": {
             "findings": len(ordered),
             "by_grade": findings_by_grade(ordered),
@@ -127,14 +156,16 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
                 "ssrf_blocked_count": net.ssrf_blocked_count,
                 "unwrap_hit_count": net.unwrap_hit_count,
                 "chain_capped": net.chain_capped,
+                "offline_unresolved_candidates": net.offline_unresolved_candidates,
             },
         },
         "findings": [_finding_to_dict(f) for f in ordered],
     }
 
 
-def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = None, *, network_enabled: bool = False) -> str:
-    report = build_report(findings, metrics, network_enabled=network_enabled)
+def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = None, *, network_enabled: bool = False,
+                fail_on: str = "warn") -> str:
+    report = build_report(findings, metrics, network_enabled=network_enabled, fail_on=fail_on)
     text = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False)
     if out:
         Path(out).write_text(text + "\n", encoding="utf-8")
