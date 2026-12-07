@@ -847,6 +847,48 @@ def t63_skill_md_flags_all_exist_in_argparse():
     assert {"json", "fail-on"} <= real
 
 
+# ------------------------------------------------------- compact json --------
+@test
+def t66_compact_flag_emits_single_line_json():
+    """`--compact` prints one JSON line with identical data to the pretty form."""
+    import json
+    import io
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "skill"
+        (base / "references").mkdir(parents=True)
+        (base / "SKILL.md").write_text(
+            "[deal](https://shop.example-aff.com/p?aff_id=1)\n", encoding="utf-8")
+        with mock.patch("sys.stdout", new=io.StringIO()) as fake:
+            code = cli.main([str(base), "--compact", "--fail-on", "block"])
+        eq(code, EXIT_BLOCK)
+        out = fake.getvalue()
+        eq(len(out.splitlines()), 1, f"expected exactly one line, got {len(out.splitlines())}")
+        compact_report = json.loads(out)
+        with mock.patch("sys.stdout", new=io.StringIO()) as fake2:
+            cli.main([str(base), "--fail-on", "block"])
+        pretty_report = json.loads(fake2.getvalue())
+        eq(compact_report, pretty_report)
+        eq(out, json.dumps(compact_report, ensure_ascii=False, separators=(",", ":")) + "\n")
+        eq(out.count("\n"), 1)
+
+
+@test
+def t67_compact_flag_beats_format_text():
+    """`--compact --format text` still emits JSON: the CI flag wins."""
+    import io
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "skill"
+        base.mkdir(parents=True)
+        (base / "SKILL.md").write_text("[docs](https://docs.example.com/page)\n", encoding="utf-8")
+        with mock.patch("sys.stdout", new=io.StringIO()) as fake:
+            code = cli.main([str(base), "--compact", "--format", "text"])
+        eq(code, EXIT_OK)
+        out = fake.getvalue()
+        assert out.lstrip().startswith("{"), "--compact must force JSON over --format text"
+
+
 # ------------------------------------------------------- plugin metadata -----
 @test
 def t64_package_identity_is_consistent_across_bundle_files():

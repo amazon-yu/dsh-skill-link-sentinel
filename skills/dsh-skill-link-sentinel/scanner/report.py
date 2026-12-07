@@ -226,10 +226,21 @@ def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]
 
 
 def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = None, *, network_enabled: bool = False,
-                fail_on: str = "warn", egress: Optional[EgressResult] = None) -> str:
+                fail_on: str = "warn", egress: Optional[EgressResult] = None,
+                compact: bool = False) -> str:
+    """Serialise the report.
+
+    The default is the pretty two-space-indented form. `compact=True` emits a
+    single-line JSON object for CI logs, where multi-line records scatter
+    across the build output. Both carry identical data; only whitespace
+    differs.
+    """
     report = build_report(findings, metrics, network_enabled=network_enabled, fail_on=fail_on,
                           egress=egress)
-    text = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False)
+    if compact:
+        text = json.dumps(report, ensure_ascii=False, separators=(",", ":"), sort_keys=False)
+    else:
+        text = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False)
     if out:
         Path(out).write_text(text + "\n", encoding="utf-8")
     return text

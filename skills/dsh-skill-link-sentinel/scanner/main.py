@@ -248,6 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="max findings shown in --format text (default: 20; JSON is never truncated)")
     p.add_argument("--no-color", action="store_true", dest="no_color",
                    help="disable ANSI colours in --format text even on a TTY")
+    p.add_argument("--compact", action="store_true",
+                   help="JSON output as one line (CI-log friendly); implies --format json")
     p.add_argument("--summary", action="store_true", dest="summary_line",
                    help="print one CI-friendly line instead of the full report")
     p.add_argument("--quiet", action="store_true", help="only print the summary line")
@@ -274,8 +276,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if getattr(args, "audit_egress", False):
         egress = scan_egress(root, skip_self=getattr(args, "self_exclude", False),
                              self_dir=_self_dir(root))
+    compact = bool(getattr(args, "compact", False))
+    if compact:
+        args.format = "json"
     text = emit_report(findings, metrics, args.json_out, network_enabled=args.allow_follow,
-                       fail_on=args.fail_on, egress=egress)
+                       fail_on=args.fail_on, egress=egress, compact=compact)
     verdict = overall_verdict(verdict_of(findings, metrics, fail_on=args.fail_on),
                               egress.verdict if egress else None)
     report = None  # rendered lazily; only the chosen output path needs it
