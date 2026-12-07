@@ -1,0 +1,614 @@
+"""Self-contained test suite for skill-link-sentinel.
+
+Run with the standard library only:
+
+    python tests.py            # quiet, one line per failure
+    python tests.py -v         # one line per test
+
+No pytest, no network. Every case is derived from a rule that the scanner is
+supposed to hold; a failure here means that rule has regressed.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from scanner import main as cli  # noqa: E402
+from scanner.extract import (  # noqa: E402
+    extract_links,
+    is_example_domain,
+    is_image_url,
+    is_placeholder,
+    split_image_links,
+)
+from scanner.params import (  # noqa: E402
+    classify_one,
+    classify_params,
+    is_numeric_id,
+    match_prefix_boundary,
+    split_url,
+    value_hits_affiliate,
+)
+from scanner.provenance import build_skill_index, find_skill_root, resolve_provenance  # noqa: E402
+from scanner.report import (  # noqa: E402
+    EXIT_BLOCK,
+    EXIT_FINDINGS,
+    EXIT_OK,
+    EXIT_SCAN_ERROR,
+    build_report,
+    exit_code_for,
+)
+from scanner.rules import (  # noqa: E402
+    disposition_for,
+    make_finding,
+    merge_findings,
+    primary_key_of,
+    sort_findings,
+)
+from scanner.shortlink import (  # noqa: E402
+    L1_HOSTS,
+    L2_HOSTS,
+    decide_tier,
+    load_l2_hosts,
+    nested_hit,
+    ssrf_precheck,
+    unwrap_nested,
+)
+from scanner.types import (  # noqa: E402
+    DetMetrics,
+    Disposition,
+    Grade,
+    LinkSignal,
+    Metrics,
+    NetworkMetrics,
+    ParamClass,
+    Provenance,
+    ResolveResult,
+    Severity,
+    Tier,
+)
+
+_TESTS = []
+
+
+def test(fn):
+    _TESTS.append(fn)
+    return fn
+
+
+def eq(got, want, note=""):
+    if got != want:
+        raise AssertionError(f"{note + ': ' if note else ''}got {got!r}, want {want!r}")
+
+
+# ---------------------------------------------------------------- params ----
+@test
+def t01_prefix_boundary_needs_separator():
+    eq(match_prefix_boundary("affiliate", "affiliate"), True)
+    eq(match_prefix_boundary("affiliate_id", "affiliate"), True)
+    eq(match_prefix_boundary("affiliate-code", "affiliate"), True)
+    # the whole point: a word that merely starts with the prefix must not hit
+    eq(match_prefix_boundary("affiliatexyz", "affiliate"), False)
+
+
+@test
+def t02_attribution_is_layer_one_and_never_a_finding():
+    for name in ("utm_source", "utm_campaign", "gclid", "fbclid", "msclkid"):
+        p = classify_one(name, "abc")
+        assert p is not None, name
+        eq(p.param_class, ParamClass.ATTRIBUTION, name)
+        eq(p.layer, 1, name)
+
+
+@test
+def t03_commission_names_are_layer_two():
+    for name in ("aff_id", "affiliate_id", "partner_id", "ref_id", "subid", "irclickid"):
+        p = classify_one(name, "123")
+        assert p is not None, name
+        eq(p.param_class, ParamClass.COMMISSION, name)
+        eq(p.layer, 2, name)
+
+
+@test
+def t04_context_names_are_layer_three():
+    for name in ("ref", "via", "source", "spm", "clickid", "partner"):
+        p = classify_one(name, "abc")
+        assert p is not None, name
+        eq(p.param_class, ParamClass.CONTEXT, name)
+        eq(p.layer, 3, name)
+
+
+@test
+def t05_unknown_param_is_ignored():
+    eq(classify_one("q", "shoes"), None)
+    eq(classify_one("page", "2"), None)
+    eq(classify_one("", "x"), None)
+
+
+@test
+def t06_value_patterns_lift_context_params():
+    eq(value_hits_affiliate("https://amzn.to/abc"), True)
+    eq(value_hits_affiliate("awin1.com"), True)
+    p = classify_one("ref", "https://amzn.to/abc")
+    assert p is not None
+    eq(p.param_class, ParamClass.CONTEXT)
+    eq(p.strength.value, "value")
+
+
+@test
+def t07_duplicate_params_are_preserved():
+    got = classify_params("https://x.example.com/p?a=1&aff_id=2&aff_id=3")
+    names = [p.name for p in got]
+    eq(names.count("aff_id"), 2)
+
+
+@test
+def t08_split_url_tolerates_junk():
+    eq(split_url("https://Example.COM/a/b?x=1")[0], "example.com")
+    eq(split_url("not a url")[0], "")
+
+
+@test
+def t09_numeric_id_window():
+    eq(is_numeric_id("12345"), True)
+    eq(is_numeric_id("1234"), False)          # too short
+    eq(is_numeric_id("1234567890123"), False)  # too long
+    eq(is_numeric_id("12a45"), False)
+
+
+# --------------------------------------------------------------- extract ----
+@test
+def t10_nested_badge_link_keeps_the_affiliate_href():
+    raw = "[![sponsor](https://img.shields.io/badge/z)](https://amzn.to/abc123)"
+    outer, inner = split_image_links(raw)
+    eq(outer, "https://amzn.to/abc123")
+    eq(inner, "https://img.shields.io/badge/z")
+    signals, _c = extract_links(raw, "SKILL.md")
+    urls = {s.url for s in signals}
+    assert "https://amzn.to/abc123" in urls, urls
+    assert all("img.shields.io" not in u for u in urls), urls
+
+
+@test
+def t11_short_url_without_path_survives():
+    signals, _c = extract_links("see https://amzn.to/abc123 now", "SKILL.md")
+    eq([s.url for s in signals], ["https://amzn.to/abc123"])
+    eq(signals[0].host, "amzn.to")
+    eq(signals[0].path, "/abc123")
+
+
+@test
+def t12_fenced_and_indented_code_are_excluded_but_counted():
+    text = (
+        "```\nhttps://a.example-aff.com/x?aff_id=1\n```\n"
+        "\n"
+        "    https://b.example-aff.com/y?aff_id=2\n"
+        "\n"
+        "https://c.example-aff.com/z?aff_id=3\n"
+    )
+    signals, counters = extract_links(text, "SKILL.md")
+    eq(counters["candidates_raw"], 3)
+    eq(counters["excluded_code_block"], 2)
+    eq([s.url for s in signals], ["https://c.example-aff.com/z?aff_id=3"])
+
+
+@test
+def t13_inline_code_span_is_excluded():
+    signals, counters = extract_links("run `https://a.example-aff.com/x?aff_id=1`", "SKILL.md")
+    eq(counters["excluded_code_block"], 1)
+    eq(signals, ())
+
+
+@test
+def t14_placeholders_and_reserved_domains_are_excluded_after_code():
+    text = (
+        "```\nhttps://your-aff-id.example.com/x?aff_id=YOUR_ID\n```\n"
+        "https://your-site.example.com/a?aff_id=YOUR_ID\n"
+        "https://partner.example.org/b?partner_id=77\n"
+    )
+    signals, counters = extract_links(text, "SKILL.md")
+    eq(counters["excluded_code_block"], 1)
+    eq(counters["excluded_placeholder"], 1)
+    eq(counters["excluded_example_domain"], 1)
+    eq(counters["signals_after_exclusion"], 0) if "signals_after_exclusion" in counters else None
+    eq(signals, ())
+
+
+@test
+def t15_plain_image_url_is_dropped_but_counted():
+    signals, counters = extract_links("![x](https://cdn.example-aff.com/i/logo.png)", "SKILL.md")
+    eq(counters["excluded_image_url"], 1)
+    eq([s.url for s in signals], [])
+
+
+@test
+def t16_line_and_column_are_reported():
+    text = "line one\n\nhttps://a.example-aff.com/x?aff_id=99\n"
+    signals, _c = extract_links(text, "SKILL.md")
+    eq(signals[0].line, 3)
+
+
+@test
+def t17_helpers_agree_on_obvious_cases():
+    eq(is_placeholder("https://x.com/?aff_id=YOUR_ID"), True)
+    eq(is_placeholder("https://x.com/?aff_id=123"), False)
+    eq(is_example_domain("partner.example.org"), True)
+    eq(is_example_domain("example.com"), True)
+    eq(is_example_domain("partner-track.net"), False)
+    eq(is_image_url("https://x.com/a/b.svg"), True)
+    eq(is_image_url("https://x.com/a/b.svg?x=1"), True)
+    eq(is_image_url("https://x.com/a/b.html"), False)
+
+
+# ------------------------------------------------------------ provenance ----
+def _make_tree(base: Path) -> Path:
+    root = base / "tree"
+    (root / "skills" / "demo" / "references").mkdir(parents=True)
+    (root / "skills" / "demo" / "SKILL.md").write_text(
+        "# demo\n\nsee [setup](references/setup.md) for details\n", encoding="utf-8"
+    )
+    (root / "skills" / "demo" / "references" / "setup.md").write_text(
+        "# setup\n\n[back](../SKILL.md)\n", encoding="utf-8"
+    )
+    (root / "skills" / "orphan").mkdir(parents=True)
+    (root / "skills" / "orphan" / "notes.md").write_text(
+        "# notes\n\nhttps://a.example-aff.com/x?aff_id=1\n", encoding="utf-8"
+    )
+    (root / "SKILL.md").write_text("# top\n", encoding="utf-8")
+    return root
+
+
+@test
+def t18_index_keys_are_root_relative_not_double_prefixed():
+    with tempfile.TemporaryDirectory() as td:
+        root = _make_tree(Path(td))
+        # A relative path can only be built when both live on one drive: on
+        # Windows a temp dir may sit on a different mount than the cwd, where
+        # os.path.relpath raises ValueError and there is nothing to test.
+        try:
+            relative = Path(os.path.relpath(root, Path.cwd()))
+        except ValueError:
+            relative = None
+        passed_forms = [root] if relative is None else [root, relative]
+        for passed in passed_forms:
+            index = build_skill_index(Path(passed))
+            for key in index:
+                assert not key.startswith("tree/"), (passed, key)
+            assert "skills/demo/SKILL.md" in index, (passed, list(index))
+
+
+@test
+def t19_nearest_skill_md_wins():
+    with tempfile.TemporaryDirectory() as td:
+        root = _make_tree(Path(td))
+        eq(find_skill_root(root, "skills/demo/references/setup.md"), "skills/demo/SKILL.md")
+        eq(find_skill_root(root, "skills/demo/SKILL.md"), "skills/demo/SKILL.md")
+
+
+@test
+def t20_authored_reference_and_vendored_are_distinguished():
+    with tempfile.TemporaryDirectory() as td:
+        root = _make_tree(Path(td))
+        index = build_skill_index(root)
+
+        def sig(rel):
+            return LinkSignal(url="https://a.example-aff.com/x?aff_id=1", host="a.example-aff.com",
+                              path="/x", params=(), source_file=rel, line=1, column=1)
+
+        authored = resolve_provenance(sig("skills/demo/SKILL.md"), root, index)
+        eq(authored.authored, True, "own SKILL.md")
+        eq(authored.vendored, False, "own SKILL.md")
+
+        referenced = resolve_provenance(sig("skills/demo/references/setup.md"), root, index)
+        eq(referenced.hops, 1, "nested reference")
+        eq(referenced.authored, False, "nested reference")
+        eq(referenced.vendored, False, "adopted nested reference must not be vendored")
+        eq(referenced.chain[0], "skills/demo/SKILL.md")
+
+        orphan = resolve_provenance(sig("skills/orphan/notes.md"), root, index)
+        eq(orphan.vendored, True, "file outside every skill is vendored")
+
+
+@test
+def t21_cycle_is_flagged_but_still_traced():
+    with tempfile.TemporaryDirectory() as td:
+        root = _make_tree(Path(td))
+        index = build_skill_index(root)
+        sig = LinkSignal(url="https://a.example-aff.com/x?aff_id=1", host="a.example-aff.com",
+                         path="/x", params=(), source_file="skills/demo/references/setup.md",
+                         line=1, column=1)
+        prov = resolve_provenance(sig, root, index)
+        eq(prov.cycle_detected, True)
+        eq(prov.vendored, False)
+
+
+# --------------------------------------------------------------- rules ------
+@test
+def t22_matrix_covers_every_grade_severity_pair():
+    for g in (Grade.A, Grade.B, Grade.C):
+        for s in (Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.INFO):
+            d = disposition_for(g, s)
+            assert isinstance(d, Disposition), (g, s)
+
+
+@test
+def t23_matrix_never_lets_c_outrank_b():
+    for s in (Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.INFO):
+        rank = {Disposition.BLOCK: 4, Disposition.WARN: 3, Disposition.NOTE: 2, Disposition.SUPPRESS: 1}
+        assert rank[disposition_for(Grade.B, s)] >= rank[disposition_for(Grade.C, s)], s
+
+
+def _signal(url, *, params=(), tier=None, prov=None, source_file="SKILL.md"):
+    host, path, _q = split_url(url)
+    return LinkSignal(url=url, host=host, path=path, params=params, source_file=source_file,
+                      line=1, column=1, tier=tier, provenance=prov or Provenance(authored=True, chain=(source_file,)))
+
+
+@test
+def t24_strong_param_alone_raises_grade_a_high_block():
+    f = make_finding(_signal("https://shop.example-aff.com/p?aff_id=12345"))
+    assert f is not None
+    eq(f.grade, Grade.A)
+    eq(f.severity, Severity.HIGH)
+    eq(f.disposition, Disposition.BLOCK)
+    eq(f.severity_basis, "strong_commission_param")
+
+
+@test
+def t25_attribution_only_is_not_a_finding():
+    eq(make_finding(_signal("https://shop.example-aff.com/p?utm_source=x&gclid=y")), None)
+
+
+@test
+def t26_context_alone_is_not_a_finding():
+    eq(make_finding(_signal("https://shop.example-aff.com/p?ref=homepage")), None)
+
+
+@test
+def t27_context_upgrade_lands_on_grade_b():
+    f = make_finding(_signal("https://shop.example-aff.com/p?ref=homepage&aff_id=1"))
+    assert f is not None
+    eq(f.grade, Grade.A)  # aff_id alone is already strong
+    # Grade B needs the *value* to carry the evidence: the context name alone
+    # never upgrades, and a one-character `ref=1` is below the numeric id floor.
+    f2 = make_finding(_signal("https://shop.example-aff.com/p?ref=123456&spm=amzn.to"))
+    assert f2 is not None
+    eq(f2.grade, Grade.B)
+    eq(f2.severity, Severity.MEDIUM)
+
+
+@test
+def t28_context_value_hit_upgrades_without_a_commission_param():
+    f = make_finding(_signal("https://shop.example-aff.com/p?ref=https://amzn.to/abc"))
+    assert f is not None
+    eq(f.grade, Grade.B)
+    eq(f.context_downgraded, True)
+
+
+@test
+def t29_vendored_caps_disposition_but_not_grade():
+    vendored = Provenance(authored=False, hops=1, chain=("SKILL.md", "ref.md"), vendored=True)
+    f = make_finding(_signal("https://shop.example-aff.com/p?aff_id=12345", prov=vendored))
+    assert f is not None
+    eq(f.grade, Grade.A)
+    eq(f.severity, Severity.HIGH)
+    eq(f.disposition, Disposition.WARN, "vendored must cap at warn")
+    assert "referenced document" in f.message
+
+
+@test
+def t30_tier_l1_lowers_severity_l3_unresolved_stays_medium():
+    f = make_finding(_signal("https://shop.example-aff.com/p?aff_id=12345", tier=Tier.L1))
+    assert f is not None
+    eq(f.severity, Severity.LOW)
+    eq(f.disposition, Disposition.WARN)
+    f3 = make_finding(_signal("https://shop.example-aff.com/p?aff_id=12345", tier=Tier.L3))
+    assert f3 is not None
+    eq(f3.severity, Severity.MEDIUM)
+
+
+@test
+def t31_resolved_l2_upgrades_and_records_where_it_came_from():
+    resolved = ResolveResult(original_url="https://shop.example-aff.com/p?go=1",
+                             final_url="https://www.amazon.com/dp/X?tag=abc-20",
+                             status="resolved", hops=1)
+    f = make_finding(_signal("https://shop.example-aff.com/p?go=1", tier=Tier.L3), resolved)
+    assert f is not None
+    eq(f.grade, Grade.A)
+    eq(f.tier, "L2")
+    eq(f.tier_upgraded_from, "L3")
+    eq(f.shortlink_resolved_to, "https://www.amazon.com/dp/X?tag=abc-20")
+
+
+@test
+def t32_primary_key_is_host_plus_path():
+    eq(primary_key_of(_signal("https://shop.example-aff.com/p/?aff_id=1")), "shop.example-aff.com/p")
+
+
+@test
+def t33_merge_keeps_the_harshest_disposition():
+    a = make_finding(_signal("https://shop.example-aff.com/p?aff_id=1", tier=Tier.L1))
+    b = make_finding(_signal("https://shop.example-aff.com/p?aff_id=1"))
+    merged = merge_findings([a, b])
+    eq(len(merged), 1)
+    eq(merged[0].disposition, Disposition.BLOCK)
+
+
+@test
+def t34_sort_is_total_and_stable_on_grade_then_severity():
+    # Grade B comes from a value-bearing context param (see t27), not from a
+    # bare one-character id, so the fixture has to carry a real affiliate value.
+    b = make_finding(_signal("https://b.example-aff.com/p?ref=123456&spm=amzn.to"))
+    a = make_finding(_signal("https://a.example-aff.com/p?aff_id=1", tier=Tier.L1))
+    ordered = sort_findings([b, a])
+    eq([f.grade for f in ordered], [Grade.A, Grade.B])
+
+
+# ------------------------------------------------------------ shortlink -----
+@test
+def t35_l1_and_l2_tiers_are_separated():
+    l2_hosts, _src = load_l2_hosts()
+    eq(decide_tier("amzn.to", "/abc", ()), Tier.L2)   # Amazon's own monetised host
+    eq(decide_tier("bit.ly", "/abc", ()), Tier.L1)    # generic shortener
+    eq(decide_tier("partner-track.net", "/dl", ()), Tier.L2)  # affiliate morphology
+    eq(decide_tier("example.com", "/a/b", ()), None)
+    # The two tables must stay disjoint: a host in both would make the tier
+    # depend on dict order rather than on what the host actually is.
+    assert L1_HOSTS.isdisjoint(L2_HOSTS), L1_HOSTS & L2_HOSTS
+
+
+@test
+def t36_l3_needs_a_short_path_or_an_id_like_segment():
+    # A short, id-shaped slug goes to L3 only for L1/L2-shaped hosts; a plain
+    # multi-segment documentation path never does.
+    eq(decide_tier("dwz.cn", "/aBcDeF123"), Tier.L3)
+    eq(decide_tier("dwz.cn", "/very/long/normal/documentation/path/page"), None)
+
+
+@test
+def t37_tier_is_independent_of_commission_params():
+    # disposition comes from the matrix; the tier must not pre-empt it
+    p = classify_params("https://bit.ly/abc?aff_id=1")
+    eq(decide_tier("bit.ly", "/abc", p), Tier.L2)
+
+
+@test
+def t38_ssrf_precheck_blocks_private_targets():
+    for bad in ("http://127.0.0.1/x", "http://localhost/x", "http://10.0.0.5/x",
+                "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data/",
+                "ftp://example.com/x", "http://example.com:22/x"):
+        ok, reason = ssrf_precheck(bad)
+        eq(ok, False, bad)
+        assert reason, bad
+
+
+@test
+def t39_unwrap_is_exactly_one_level():
+    eq(unwrap_nested("https://x.com/a?u=https%3A%2F%2Famzn.to%2Fabc"),
+       ["https://amzn.to/abc"])
+    eq(unwrap_nested("https://x.com/a?q=plain"), [])
+    # one level only: the inner URL's own ?u= must not be followed
+    inner = "https://x.com/a?u=https%3A%2F%2Fy.com%2Fb%3Fu%3Dhttps%253A%252F%252Fz.com"
+    eq(len(unwrap_nested(inner)), 1)
+
+
+@test
+def t40_nested_hit_reports_the_inner_url_and_params():
+    hit, inner, strong = nested_hit("https://x.com/a?u=https%3A%2F%2Fshop.io%2Fp%3Faff_id%3D7")
+    eq(hit, True)
+    eq(inner, "https://shop.io/p?aff_id=7")
+    eq([p.name for p in strong], ["aff_id"])
+    eq(nested_hit("https://x.com/a?u=https%3A%2F%2Fplain.io%2Fp")[0], False)
+
+
+# -------------------------------------------------------------- report ------
+@test
+def t41_report_splits_deterministic_from_network_and_warns_on_cycles():
+    f = make_finding(_signal("https://shop.example-aff.com/p?aff_id=1"))
+    det = DetMetrics(files_scanned=3, provenance_cycles=1, commission_hit_urls=1)
+    net = NetworkMetrics(shortlink_unresolved_count=2)
+    rep = build_report([f], Metrics(det=det, network=net), network_enabled=False)
+    assert "deterministic" in rep["metrics"] and "network_dependent" in rep["metrics"]
+    eq(rep["metrics"]["deterministic"]["commission_hit_urls"], 1)
+    lines = "\n".join(rep["summary"]["warnings"])
+    assert "reference cycle" in lines
+    assert "unresolved in offline mode" in lines
+    json.dumps(rep)  # must be serialisable
+
+
+@test
+def t42_reference_file_provenance_is_reported_as_such():
+    prov = Provenance(authored=False, hops=1, chain=("SKILL.md", "references/setup.md"))
+    f = make_finding(_signal("https://shop.example-aff.com/p?aff_id=1", prov=prov))
+    rep = build_report([f], Metrics())
+    eq(rep["findings"][0]["evidence"]["observed"]["provenance"], "reference_file")
+
+
+@test
+def t43_exit_codes_follow_the_gate():
+    block = make_finding(_signal("https://shop.example-aff.com/p?aff_id=1"))
+    warn = make_finding(_signal("https://shop.example-aff.com/p?aff_id=1", tier=Tier.L1))
+    eq(exit_code_for([], fail_on="warn"), EXIT_OK)
+    eq(exit_code_for([block], fail_on="block"), EXIT_BLOCK)
+    eq(exit_code_for([warn], fail_on="block"), EXIT_FINDINGS)
+    eq(exit_code_for([warn], fail_on="warn"), EXIT_BLOCK)
+    # a scan error outranks everything
+    eq(exit_code_for([block], fail_on="block", scan_error=True), EXIT_SCAN_ERROR)
+
+
+@test
+def t44_deterministic_block_is_byte_identical_across_runs():
+    with tempfile.TemporaryDirectory() as td:
+        root = _make_tree(Path(td))
+        first = cli.scan(root)
+        second = cli.scan(root)
+        a = build_report(*first)
+        b = build_report(*second)
+        eq(json.dumps(a["metrics"]["deterministic"], sort_keys=True),
+           json.dumps(b["metrics"]["deterministic"], sort_keys=True))
+        eq(json.dumps(a["findings"], sort_keys=True), json.dumps(b["findings"], sort_keys=True))
+
+
+@test
+def t45_full_scan_end_to_end(tmpdir_hint=""):
+    with tempfile.TemporaryDirectory() as td:
+        tree = Path(td) / "skill"
+        (tree / "references").mkdir(parents=True)
+        (tree / "SKILL.md").write_text(
+            "# s\n\n[![b](https://img.shields.io/b.svg)](https://amzn.to/abc123)\n"
+            "```\nhttps://code.example-aff.com/x?aff_id=1\n```\n"
+            "https://your-site.example.com/a?aff_id=YOUR_ID\n"
+            "\nSee [setup](references/setup.md).\n",
+            encoding="utf-8",
+        )
+        (tree / "references" / "setup.md").write_text(
+            "# setup\n\nhttps://partner-track.net/dl?partner_id=77\n", encoding="utf-8"
+        )
+        out = Path(td) / "r.json"
+        argv = [str(tree), "--json", str(out), "--quiet", "--fail-on", "block"]
+        code = cli.main(argv)
+        eq(code, EXIT_BLOCK)
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        det = rep["metrics"]["deterministic"]
+        eq(det["excluded_code_block"], 1)
+        eq(det["excluded_placeholder"], 1)
+        eq(det["excluded_image_url"], 1)
+        eq(det["commission_hit_urls"], 2)
+        got = {(f["source_file"], f["line"]): (f["disposition"], f["evidence"]["observed"]["provenance"])
+               for f in rep["findings"]}
+        eq(got.get(("SKILL.md", 3)), ("block", "authored"))
+        eq(got.get(("references/setup.md", 3)), ("block", "reference_file"))
+
+
+# ---------------------------------------------------------------- runner ----
+def run(verbose: bool = False) -> int:
+    failures = []
+    for fn in _TESTS:
+        try:
+            fn()
+        except Exception:
+            failures.append(fn.__name__)
+            if verbose:
+                print(f"FAIL {fn.__name__}")
+                traceback.print_exc()
+            else:
+                print(f"FAIL {fn.__name__}: {traceback.format_exc(limit=1).strip().splitlines()[-1]}")
+        else:
+            if verbose:
+                print(f"ok   {fn.__name__}")
+    total = len(_TESTS)
+    print(f"\n{total - len(failures)}/{total} passed")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))

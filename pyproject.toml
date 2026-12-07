@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skill-link-sentinel"
+version = "1.0.0"
+description = "Audit SKILL.md trees for affiliate and commission links"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["skills", "affiliate", "audit", "markdown", "supply-chain"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Environment :: Console",
+]
+
+[project.scripts]
+skill-link-sentinel = "scanner.main:main"
+
+[tool.setuptools]
+packages = ["scanner"]

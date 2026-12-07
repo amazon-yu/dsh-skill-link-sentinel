@@ -1,0 +1,221 @@
+# skill-link-sentinel
+
+审计一棵 `SKILL.md` 目录树，找出其中的**返佣 / 推广 / 联盟（affiliate、commission）链接**，输出可机器读取的 JSON 报告和进程退出码。
+
+它要回答的问题只有一个：**这个 skill 里的某个链接，会不会把读者带到作者的返佣口袋里去。**
+
+不是「有没有外链」，不是「有没有 UTM」。指令文件里出现 `?utm_source=` 很正常，那只是渠道统计；出现 `?aff_id=` 或 `amzn.to/xxxx` 才是钱。这个区别是本工具的全部意义。
+
+---
+
+## 它检测什么
+
+| 证据 | 说明 | 结果 |
+| --- | --- | --- |
+| 强返佣参数 | `aff`、`aff_id`、`affiliate_id`、`partner_id`、`referral_code`、`subid`、`tag`、`linkcode`、`mkcid` … | Grade A / HIGH |
+| L2 返佣短链主机 | `amzn.to`、`amzn.eu`、`rstyle.me`、`prf.hn`、`awin1.com`、`s.click.taobao.com`、`u.jd.com`、`s.click.aliexpress.com` … | Grade A / HIGH |
+| 短链解析后的落地页 | 开启 `--resolve-shortlinks` 后，`bit.ly` → 落地 URL 上带强返佣参数 | 提升到 Grade A / HIGH |
+| 形态学候选（L3） | 主机名含 `partner` / `affiliate` / `track` 词形，或 slug 形如 `abc123` | 未解析前不单独成案 |
+| 上下文参数升级 | `ref` / `spm` / `from` / `partner` 等弱参数，配合强返佣参数或 L2 主机同现 | 升级为可成案证据 |
+| 示例域名 / 占位符 | `example.com`、`your_id`、`YOUR_AFF_ID`、`{placeholder}` | 排除，只计数 |
+
+**明确不做**：不检测普通外链，不把 UTM 当证据，不对未开启网络的短链做任何猜测。`utm_*`、`gclid`、`fbclid` 一类只进 metrics。
+
+## 为什么这样切分
+
+三层参数表 + 三层主机表 + 三档证据等级，是为了让「弱信号」永远无法单独定罪：
+
+- 参数名强度（`_COMMISSION_EXACT` / `_CONTEXT_EXACT` / `_ATTRIBUTION_PREFIX`）× 值证据（`_AFFILIATE_VALUE_PATTERNS`）= 单参数是否够格。
+- 主机层级（L1 通用短链 / L2 返佣短链 / L3 形态学候选）只影响**严重度与置信度**。
+- 处置（block / warn / note / suppress）一律由 `grade × severity` 矩阵决定（`scanner/rules.py` 的 `_MATRIX`）。
+
+这条边界是硬的：**tier 不能绕过矩阵去降级真实发现**，否则就会出现「命中返佣短链但退出码为 0」的逃逸。
+
+## 克隆即跑
+
+只需要 Python 3.10+（无第三方依赖）。
+
+```bash
+git clone <repo> skill-link-sentinel
+cd skill-link-sentinel
+
+# 扫一棵树，人读输出
+python -m scanner /path/to/some-skill
+
+# 写 JSON 报告，供 CI 消费
+python -m scanner /path/to/some-skill --json report.json
+
+# 只输出一行汇总，适合嵌脚本
+python -m scanner /path/to/some-skill --quiet
+```
+
+不传 `root` 时扫当前目录。
+
+## CLI
+
+```
+python -m scanner [root]
+    --json PATH              写 JSON 报告到该路径
+    --fail-on {low,warn,block}   退出码闸门，默认 warn
+    --resolve-shortlinks     开启短链解析（联网，默认关闭）
+    --max-requests N         短链请求总预算，默认 60
+    --per-host N             单主机请求预算，默认 4
+    --l2-hosts PATH          外挂 L2 主机表，覆盖内建表
+    --quiet                  只打印汇总行
+```
+
+`--resolve-shortlinks` 是这个工具唯一会碰网络的地方，默认关闭。开启后走 SSRF 预检（`ssrf_precheck`）：只放行 80/443/8080/8443，拒绝私有网段、回环、链路本地与 `169.254.0.0/16`，并且有总预算与单主机预算双重上限，预算耗尽时高优先级候选记 `budget_exhausted_high_priority` 而不是静默跳过。
+
+## 退出码
+
+| 码 | 含义 |
+| --- | --- |
+| 0 | 无发现 |
+| 1 | 有发现，但未触及闸门 |
+| 2 | 触及闸门（默认 `--fail-on warn` 时即出现 warn/block） |
+| 3 | 扫描本身出错 |
+
+直接用 `$?` 挂进 CI 前置检查即可：
+
+```bash
+python -m scanner ./skills --fail-on block || { echo "发现返佣链接，阻断合入"; exit 1; }
+```
+
+## JSON 报告结构
+
+```jsonc
+{
+  "tool": "skill-link-sentinel",
+  "version": "1.0.0",
+  "network_enabled": false,
+  "summary": {
+    "findings": 3,
+    "by_grade": { "A": 3, "B": 0, "C": 0 },
+    "by_disposition": { "block": 2, "warn": 1, "note": 0, "suppress": 0 },
+    "warnings": []
+  },
+  "metrics": {
+    "deterministic": { ... },   // 同树同一结果，两次运行逐字节一致
+    "network_dependent": { ... } // 只有开了 --resolve-shortlinks 才会非零
+  },
+  "findings": [ ... ]
+}
+```
+
+单条 finding 的关键字段：
+
+```jsonc
+{
+  "primary_key": "shop.example-aff.com/p",   // host + path，用于去重
+  "signal_url": "https://shop.example-aff.com/p?aff_id=12345",
+  "host": "shop.example-aff.com",
+  "source_file": "SKILL.md",
+  "line": 5,
+  "grade": "A",
+  "severity": "high",
+  "disposition": "block",
+  "message": "affiliate/commission parameter present",
+  "evidence": {
+    "observed": {
+      "matched_params": ["aff_id"],
+      "tier": "L2",
+      "tier_upgraded_from": null,
+      "nested_affiliate": false,
+      "provenance": "authored",
+      "hops": ["SKILL.md"]
+    },
+    "severity_basis": "strong_commission_param",
+    "shortlink_resolved_to": null
+  },
+  "context_downgraded": false
+}
+```
+
+`severity_basis` 会写明定罪依据，便于复核，例如：
+
+- `strong_commission_param` —— 参数名本身就是返佣参数
+- `affiliate_shortlink_host` —— 主机是返佣短链，查询串干净也算
+- `strong_commission_param+referenced_doc_hop1` —— 该链接出现在被 `SKILL.md` 引用的文档里
+- `...+ssrf_blocked` —— 解析被 SSRF 预检拦下
+
+## provenance：作者写的，还是抄来的
+
+`provenance` 区分三种来源，影响处置力度：
+
+| 值 | 含义 | 处置倾向 |
+| --- | --- | --- |
+| `authored` | 出现在 `SKILL.md` 自身 | 最重 |
+| `reference_file` | 出现在 `SKILL.md` 直接引用（`[x](references/y.md)`）的文档里 | 次重，`hops > 0` |
+| `vendored` | 目录里存在但未被 `SKILL.md` 引用 | 降级为 warn |
+
+引用链有深度上限与环检测，超限记 `provenance_truncated` / `provenance_cycles`，不会因为环形引用死循环。
+
+## 提取与排除顺序
+
+排除顺序是**固定且不可重排**的，因为换序会让结果变化（例如先判占位符就会把 `{id}` 形式的真实链接吞掉）：
+
+1. 围栏代码块 ```` ``` ````
+2. 缩进代码块
+3. 图片 URL（**保留**外层包裹链接）
+4. 占位符
+5. 示例 / 保留域名
+
+第 3 条有个必须显式处理的构造：`[![badge](https://img.shields.io/x.svg)](https://amzn.to/abc123)` 是一个图片链接套着另一个链接。内层图片按规则丢弃，**外层 href 照常分析**——反过来把整个构造当图片丢掉，就会静默漏掉真实返佣链接，这正是本模块早期版本的 bug。
+
+行内反引号 `` `code` `` 也会被掩掉，避免把代码示例里的 URL 当成真实链接。
+
+## 外挂 L2 主机表
+
+`data/l2_hosts.json` 是内建表的外部化版本，格式：
+
+```json
+{
+  "version": "2026.12.1",
+  "source": "curated list of affiliate-network hosts ...",
+  "sha256": "...",
+  "hosts": ["amzn.to", "prf.hn", "..."]
+}
+```
+
+用 `--l2-hosts data/l2_hosts.json` 加载，会**并集**到内建表之上，不会替换掉内建条目。
+
+> 注意：`data/l2_hosts.json` 当前 `sha256` 字段为 `SKIPPED-UNVERIFIED`，表示该清单未经独立校验，只作参考。加载器不做校验，也不因此报错；是否可信由使用方判断。
+
+## 已知边界
+
+- **不做网络抓取式判定**：不访问普通网页，只看链接文本本身的结构；短链只在显式开启后解析，且有预算上限。
+- **不做语义判定**：无法判断「这个链接虽然没参数但作者显然在带货」。它只认结构证据。
+- **L2 表是人工策展**：新的联盟短链域名出现后需要更新 `data/l2_hosts.json`。
+- **形态学规则会给出假阳性**：`partner-track.net` 这类命中是靠词形，不是靠官方名单；这类结果在 metrics 里单独计数，建议人工复核。
+- **只扫 Markdown**：`SKILL.md` 及其引用的 `.md`；不解析 PDF、HTML、二进制附件。
+
+## 测试
+
+无 pytest 依赖，自带运行器：
+
+```bash
+python tests.py          # 45 个用例
+```
+
+覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、端到端全流程。
+
+## 目录结构
+
+```
+scanner/
+  __init__.py     只导出类型与版本号
+  __main__.py     python -m scanner 入口
+  types.py        纯数据结构，零依赖（其他模块都依赖它）
+  extract.py      URL 提取 + 全部本地排除规则
+  params.py       三层参数表 + 逐 URL 分类器
+  shortlink.py    短链 tier 判定、优先级队列、SSRF 预检、解析
+  provenance.py   引用链与来源归属
+  rules.py        证据 → finding，处置矩阵
+  report.py       报告组装与序列化（不改变任何 finding）
+  main.py         扫描流水线（pass 1 离线 / pass 2 联网）
+data/
+  l2_hosts.json   外挂 L2 主机表
+tests.py          45 用例
+```
+
+模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。

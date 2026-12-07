@@ -1,0 +1,155 @@
+"""Deterministic report assembly.
+
+Nothing here may change a finding. Only ordering, aggregation and serialisation.
+Everything that touches the network is reported under `network`; the `det`
+block must stay byte-identical between two runs on the same tree.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional
+
+from .rules import sort_findings
+from .types import Disposition, Finding, Grade, Metrics
+
+EXIT_OK = 0
+EXIT_FINDINGS = 1
+EXIT_BLOCK = 2
+EXIT_SCAN_ERROR = 3
+
+_ORDERED_GRADES = (Grade.A, Grade.B, Grade.C)
+
+
+def findings_by_grade(findings: Iterable[Finding]) -> Dict[str, int]:
+    counts = {"A": 0, "B": 0, "C": 0}
+    for f in findings:
+        counts[f.grade.value] = counts.get(f.grade.value, 0) + 1
+    return counts
+
+
+def findings_by_disposition(findings: Iterable[Finding]) -> Dict[str, int]:
+    counts = {"block": 0, "warn": 0, "note": 0, "suppress": 0}
+    for f in findings:
+        counts[f.disposition.value] = counts.get(f.disposition.value, 0) + 1
+    return counts
+
+
+def _finding_to_dict(f: Finding) -> Dict[str, object]:
+    prov = f.provenance
+    evidence = {
+        "observed": {
+            "matched_params": list(f.matched_params),
+            "tier": f.tier,
+            "tier_upgraded_from": f.tier_upgraded_from,
+            "nested_affiliate": f.nested_affiliate,
+            # `reference_file` = reached from its own skill's SKILL.md, which is
+            # the normal case for anything under references/. Reporting that as
+            # "unknown" would make every nested file look untraced and hide the
+            # real `vendored` verdict.
+            "provenance": ("authored" if (prov and prov.authored) else
+                           ("vendored" if (prov and prov.vendored) else
+                            ("reference_file" if (prov and prov.hops > 0) else "unknown"))),
+            "hops": list(prov.chain) if prov else [],
+        },
+        "severity_basis": f.severity_basis,
+        "shortlink_resolved_to": f.shortlink_resolved_to,
+    }
+    return {
+        "primary_key": f.primary_key,
+        "signal_url": f.signal_url,
+        "host": f.host,
+        "source_file": f.source_file,
+        "line": f.line,
+        "grade": f.grade.value,
+        "severity": f.severity.value,
+        "disposition": f.disposition.value,
+        "message": f.message,
+        "evidence": evidence,
+        "context_downgraded": f.context_downgraded,
+    }
+
+
+def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: bool = False) -> Dict[str, object]:
+    ordered = sort_findings(findings)
+    det = metrics.det
+    net = metrics.network
+    warnings: List[str] = []
+    if net.budget_exhausted_high_priority > 0:
+        warnings.append(
+            f"{net.budget_exhausted_high_priority} high-priority short link(s) were not resolved "
+            f"because the request budget ran out; raise --max-requests to classify them"
+        )
+    if det.provenance_cycles > 0:
+        warnings.append(f"{det.provenance_cycles} reference cycle(s) detected; lowest provenance in each cycle wins")
+    if getattr(det, "provenance_truncated", 0) > 0:
+        warnings.append(f"{det.provenance_truncated} reference chain(s) exceeded depth 3 and were truncated")
+    if net.shortlink_unresolved_count > 0 and not network_enabled:
+        warnings.append(
+            f"{net.shortlink_unresolved_count} short link candidate(s) stayed unresolved in offline mode; "
+            f"they are reported as note, not as cleared"
+        )
+
+    return {
+        "tool": "skill-link-sentinel",
+        "version": "1.0.0",
+        "network_enabled": network_enabled,
+        "summary": {
+            "findings": len(ordered),
+            "by_grade": findings_by_grade(ordered),
+            "by_disposition": findings_by_disposition(ordered),
+            "warnings": warnings,
+        },
+        "metrics": {
+            "deterministic": {
+                "files_scanned": det.files_scanned,
+                "candidates_raw": det.candidates_raw,
+                "excluded_code_block": det.excluded_code_block,
+                "excluded_placeholder": det.excluded_placeholder,
+                "excluded_example_domain": det.excluded_example_domain,
+                "excluded_image_url": det.excluded_image_url,
+                "signals_after_exclusion": det.signals_after_exclusion,
+                "files_outside_skill_root": det.files_outside_skill_root,
+                "commission_param_count": det.commission_param_count,
+                "commission_hit_urls": det.commission_hit_urls,
+                "context_param_count": det.context_param_count,
+                "attribution_param_count": det.attribution_param_count,
+                "vendored_hit_count": det.vendored_hit_count,
+                "provenance_cycles": det.provenance_cycles,
+                "provenance_truncated": getattr(det, "provenance_truncated", 0),
+            },
+            "network_dependent": {
+                "shortlink_attempted": net.shortlink_attempted,
+                "shortlink_resolved": net.shortlink_resolved,
+                "shortlink_unresolved_count": net.shortlink_unresolved_count,
+                "budget_exhausted_high_priority": net.budget_exhausted_high_priority,
+                "budget_exhausted_low_priority": net.budget_exhausted_low_priority,
+                "ssrf_blocked_count": net.ssrf_blocked_count,
+                "unwrap_hit_count": net.unwrap_hit_count,
+                "chain_capped": net.chain_capped,
+            },
+        },
+        "findings": [_finding_to_dict(f) for f in ordered],
+    }
+
+
+def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = None, *, network_enabled: bool = False) -> str:
+    report = build_report(findings, metrics, network_enabled=network_enabled)
+    text = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False)
+    if out:
+        Path(out).write_text(text + "\n", encoding="utf-8")
+    return text
+
+
+def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error: bool = False) -> int:
+    if scan_error:
+        return EXIT_SCAN_ERROR
+    if not findings:
+        return EXIT_OK
+    threshold = {"low": Disposition.NOTE, "warn": Disposition.WARN, "block": Disposition.BLOCK}
+    gate = threshold.get(fail_on, Disposition.WARN)
+    rank = {Disposition.SUPPRESS: 0, Disposition.NOTE: 1, Disposition.WARN: 2, Disposition.BLOCK: 3}
+    for f in findings:
+        if rank[f.disposition] >= rank[gate]:
+            return EXIT_BLOCK if rank[f.disposition] >= rank[Disposition.WARN] else EXIT_FINDINGS
+    return EXIT_FINDINGS
