@@ -801,6 +801,112 @@ def t57_dash_m_from_skill_dir_still_works():
     assert "--fail-on" in r.stdout, r.stdout + r.stderr
 
 
+# ----------------------------------------------------------- text output -----
+@test
+def t58_text_format_renders_readable_summary():
+    """`--format text` prints a badge line, a links line and no JSON braces."""
+    import io
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        tree = Path(td) / "s"
+        tree.mkdir()
+        (tree / "SKILL.md").write_text("# clean\n\nhttps://docs.example.com/guide\n", encoding="utf-8")
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as buf:
+            cli.main([str(tree), "--format", "text", "--quiet", "--fail-on", "block"])
+        # --quiet wins over --format text: it keeps the one-line summary
+        eq(buf.getvalue(), "findings=0 A=0 B=0 C=0\n")
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            cli.main([str(tree), "--format", "text", "--audit-egress", "--fail-on", "block"])
+        text = out.getvalue()
+        assert "{" not in text and "}" not in text, "text mode must not leak JSON"
+        assert "[OK clean]" in text, text
+        assert "links:" in text and "egress" in text, text
+
+
+@test
+def t59_text_format_shows_findings_and_top_cap():
+    """Findings render as severity-tagged rows; --top caps the table."""
+    import io
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        tree = Path(td) / "s"
+        tree.mkdir()
+        # A known monetised shortlink host renders as a HIGH/A row in text mode.
+        (tree / "SKILL.md").write_text("https://amzn.to/abc123\n", encoding="utf-8")
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            code = cli.main([str(tree), "--format", "text", "--top", "1"])
+        eq(code, EXIT_BLOCK)  # A/HIGH/BLOCK
+        text = out.getvalue()
+        assert "HIGH" in text, text
+        assert "amzn.to" in text, text
+        # --top caps the table rows, not the counts line
+        out2 = io.StringIO()
+        with mock.patch("sys.stdout", out2):
+            cli.main([str(tree), "--format", "text", "--top", "5"])
+        t2 = out2.getvalue()
+        eq(t2.count("HIGH SKILL.md:1"), 1)
+
+
+def t60_text_format_egress_human_sentence():
+    """The egress block gets a plain-language sentence, not just a token."""
+    import io
+    from unittest.mock import patch
+    from scanner.humanize import format_report_text
+    from scanner.egress import EgressMetrics, EgressResult
+    eg = EgressResult(
+        verdict="undeclared-egress",
+        findings=[],
+        metrics=EgressMetrics(undeclared_hosts=("evil.example.com",)),
+    )
+    rep = build_report([], Metrics(DetMetrics(), NetworkMetrics(), False),
+                       network_enabled=False, egress=eg)
+    text = format_report_text(rep, no_color=True)
+    assert "evil.example.com" in text
+    assert "does not disclose" in text, text
+
+
+@test
+def t61_summary_line_format():
+    """`--summary` prints exactly one CI-friendly line and nothing else."""
+    import io
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        tree = Path(td) / "s"
+        tree.mkdir()
+        (tree / "SKILL.md").write_text("# clean\n\nhttps://docs.example.com/guide\n", encoding="utf-8")
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            code = cli.main([str(tree), "--summary"])
+        eq(code, EXIT_OK)
+        lines = [ln for ln in out.getvalue().splitlines() if ln.strip()]
+        eq(len(lines), 1)
+        assert lines[0].startswith("sentinel: clean ("), lines[0]
+        assert "egress=n/a" in lines[0], lines[0]
+
+
+@test
+def t62_json_output_unchanged_by_text_options():
+    """Default (json) output must stay byte-identical regardless of new flags."""
+    import io
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        tree = Path(td) / "s"
+        tree.mkdir()
+        (tree / "SKILL.md").write_text("# s\nhttps://docs.example.com/page\n", encoding="utf-8")
+        outs = []
+        for extra in ([], ["--format", "json"], ["--top", "5"], ["--summary", "--quiet"]):
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                cli.main([str(tree)] + extra)
+            outs.append(out.getvalue())
+        eq(outs[0], outs[1])  # --format json == default
+        eq(outs[0], outs[2])  # --top must not touch json
+        rep = json.loads(outs[0])
+        eq(rep["verdict"], "clean")
+
+
 # ---------------------------------------------------------------- runner ----
 def run(verbose: bool = False) -> int:
     failures = []

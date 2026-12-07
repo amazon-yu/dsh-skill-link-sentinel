@@ -14,10 +14,11 @@ from typing import List, Optional, Sequence, Tuple
 
 from .egress import scan_egress
 from .extract import extract_links
+from .humanize import format_report_text, format_summary_line
 from .params import classify_params, split_url
 from .provenance import build_skill_index, resolve_provenance
-from .report import (EXIT_SCAN_ERROR, emit_report, exit_code_for, findings_by_grade,
-                     overall_verdict, verdict_of)
+from .report import (EXIT_SCAN_ERROR, build_report, emit_report, exit_code_for,
+                     findings_by_grade, overall_verdict, verdict_of)
 from .rules import make_finding, make_unresolved_finding, merge_findings, sort_findings
 from .shortlink import (
     L2_HOSTS,
@@ -241,6 +242,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--audit-egress", action="store_true", dest="audit_egress",
                    help="also statically audit what the scanned code sends off the machine and whether the "
                         "repository says where (default: off)")
+    p.add_argument("--format", choices=("json", "text"), default="json",
+                   help="output style: json (machine-stable, default) or text (human-readable summary)")
+    p.add_argument("--top", type=int, default=20, metavar="N",
+                   help="max findings shown in --format text (default: 20; JSON is never truncated)")
+    p.add_argument("--no-color", action="store_true", dest="no_color",
+                   help="disable ANSI colours in --format text even on a TTY")
+    p.add_argument("--summary", action="store_true", dest="summary_line",
+                   help="print one CI-friendly line instead of the full report")
     p.add_argument("--quiet", action="store_true", help="only print the summary line")
     return p
 
@@ -269,13 +278,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                        fail_on=args.fail_on, egress=egress)
     verdict = overall_verdict(verdict_of(findings, metrics, fail_on=args.fail_on),
                               egress.verdict if egress else None)
-    if args.quiet:
+    report = None  # rendered lazily; only the chosen output path needs it
+    if getattr(args, "summary_line", False):
+        # One stable line for CI logs: verdict + counts, no formatting drift.
+        report = build_report(findings, metrics, network_enabled=args.allow_follow,
+                              fail_on=args.fail_on, egress=egress)
+        report["verdict"] = verdict
+        print(format_summary_line(report))
+    elif args.quiet:
         counts = metrics.findings_by_grade
         suffix = "" if verdict == "clean" else f" verdict={verdict}"
         line = f"findings={len(findings)} A={counts.get('A',0)} B={counts.get('B',0)} C={counts.get('C',0)}{suffix}"
         if egress is not None:
             line += f" egress={egress.verdict} egress_findings={len(egress.findings)}"
         print(line)
+    elif args.format == "text":
+        if report is None:
+            report = build_report(findings, metrics, network_enabled=args.allow_follow,
+                                  fail_on=args.fail_on, egress=egress)
+        report["verdict"] = verdict
+        print(format_report_text(report, top=max(1, args.top), no_color=args.no_color))
     else:
         print(text)
     code = exit_code_for(findings, fail_on=args.fail_on, scan_error=metrics.scan_errors > 0,
