@@ -1224,6 +1224,44 @@ def t73_resolve_shortlinks_queue_matches_priority_score_signature():
                    for f in findings)
 
 
+# ------------------------------------------------------- l2-hosts loading ----
+@test
+def t74_broken_l2_hosts_file_aborts_the_scan_loudly():
+    """A bad --l2-hosts file must be an error, not a silent fallback.
+
+    The old loader swallowed OSError/ValueError and scanned with the built-in
+    table only — under-reporting exactly the hosts the user asked to add. Now
+    the error is surfaced in meta, the scan is flagged, and the CLI exits 3.
+    """
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "SKILL.md").write_text("# ok\n", encoding="utf-8")
+        good = load_l2_hosts()
+        assert not good[1].get("error"), good[1]
+        # unreadable path
+        hosts, meta = load_l2_hosts(base / "nope.json")
+        assert meta.get("error"), meta
+        assert "amzn.to" in hosts, "built-in table must still load on error"
+        # malformed JSON
+        bad = base / "bad.json"
+        bad.write_text("{not json", encoding="utf-8")
+        hosts, meta = load_l2_hosts(bad)
+        assert meta.get("error"), meta
+        # structurally wrong: hosts not an array
+        wrong = base / "wrong.json"
+        wrong.write_text('{"hosts": "amzn.to"}', encoding="utf-8")
+        hosts, meta = load_l2_hosts(wrong)
+        assert meta.get("error"), meta
+        # the CLI folds it into exit 3 + the report's warnings list
+        out = base / "r.json"
+        code = cli.main([str(base), "--json", str(out), "--quiet",
+                         "--l2-hosts", str(base / "nope.json")])
+        eq(code, EXIT_SCAN_ERROR)
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        eq(rep["verdict"], "error")
+        assert any("nope.json" in w for w in rep["summary"]["warnings"]), rep["summary"]["warnings"]
+
+
 # ---------------------------------------------------------------- runner ----
 def run(verbose: bool = False) -> int:
     failures = []
