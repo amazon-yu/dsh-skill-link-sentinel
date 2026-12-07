@@ -158,6 +158,17 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
             f"{net.offline_unresolved_candidates} short link destination(s) were never inspected (offline); "
             f"this scan is NOT a clean result — rerun with --resolve-shortlinks to classify them"
         )
+    if network_enabled:
+        # Provisional flag (--network ruling): a network-assisted scan
+        # incorporates live HTTP responses, so the exact report cannot be
+        # reproduced later — link targets and redirects change. The exit
+        # code is untouched (it already runs on the offline gate); this
+        # label only keeps the reader from mistaking a live snapshot for a
+        # deterministic result.
+        warnings.append(
+            "network-assisted scan (--network/--resolve-shortlinks): this result is provisional and NOT "
+            "reproducible — a rerun can differ because live link targets and redirects change"
+        )
 
     report = {
         "tool": "dsh-skill-link-sentinel",
@@ -170,6 +181,10 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         # report depended on a network step (shortlink resolution).
         "verdict_scope": "network-assisted" if network_enabled else "offline",
         "network_dependent": metrics.network.shortlink_attempted > 0,
+        # provisional: the complement of deterministic for the report as a
+        # whole. Offline runs are byte-for-byte reproducible (tests pin
+        # this); network-assisted runs are not, and say so at the top level.
+        "provisional": network_enabled,
         "verdict": overall_verdict(verdict_of(ordered, metrics, fail_on=fail_on),
                                    egress.verdict if egress else None),
         "summary": {

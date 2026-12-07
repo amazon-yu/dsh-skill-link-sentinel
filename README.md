@@ -255,6 +255,9 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
   "tool": "dsh-skill-link-sentinel",
   "version": "1.0.0",
   "network_enabled": false,
+  "verdict_scope": "offline",        // offline | network-assisted：本 verdict 的效力范围
+  "network_dependent": false,        // 有没有真的发起过短链解析请求
+  "provisional": false,              // true = --network 跑出来的，重跑可能不同，不可当确定性结论
   "summary": {
     "findings": 3,
     "by_grade": { "A": 3, "B": 0, "C": 0 },
@@ -269,6 +272,8 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
   "egress": null              // 只有开了 --audit-egress 才有内容；null = 没跑，不是没外发
 }
 ```
+
+三个顶层字段的分工：`verdict_scope` 说的是「这份结论是离线静态扫描还是动过网络」；`network_dependent` 说的是「结论有没有依赖网络请求的中间态」——没跑过网络它恒为 false，跑了但一个短链都没请求到也还是 false；`provisional` 是 `--network` 模式的诚实标签：开启时为 true 并附「本结果不可复现，重跑会不同」警告，退出码闸门不受影响。egress 块里每个发现另带 `granularity`（full/partial/none，披露覆盖了哪些代码内 host）、`disclosure_quote`（披露原句的逐字切片，便于人工复核）、`match_rule`（exact / registered-domain-suffix / none）与 `severity`（查 `data/severity-map.json` 定档；该文件同时约束 JSON 报告与通知渲染，两个表面同档）。
 
 单条 finding 的关键字段：
 
@@ -303,6 +308,8 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
 
 - `strong_commission_param` —— 参数名本身就是返佣参数
 - `affiliate_shortlink_host` —— 主机是返佣短链，查询串干净也算
+- `code_block_monetised_exec` —— 变现短链出现在可执行代码块（shell 围栏 + 安装/拉取动词）里，HIGH
+- `code_block_exec` —— 普通可执行代码块里的链接照常入账（`tier` 决定档位）
 - `strong_commission_param+referenced_doc_hop1` —— 该链接出现在被 `SKILL.md` 引用的文档里
 - `...+ssrf_blocked` —— 解析被 SSRF 预检拦下
 
@@ -322,15 +329,17 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
 
 排除顺序是**固定且不可重排**的，因为换序会让结果变化（例如先判占位符就会把 `{id}` 形式的真实链接吞掉）：
 
-1. 围栏代码块 ```` ``` ````
-2. 缩进代码块
+1. 围栏代码块（**两档处理，见下**）
+2. 缩进代码块（同上两档）
 3. 图片 URL（**保留**外层包裹链接）
 4. 占位符
 5. 示例 / 保留域名
 
+代码块不是无脑豁免区，分两档：**可执行代码块**（围栏标注 shell/bash/cmd/powershell 语言，或围栏内 URL 与 `curl`/`wget`/`npm i`/`pip install`/`git clone` 等安装、拉取动词同行或紧邻）里的 URL 照常进 finding——读者会原样粘贴执行，URL 是真会连的；**提及性代码块**（示例、文档片段）里的 URL 视为文字引用，掩掉不计。变现短链混进安装命令属于高置信信号（`code_block_monetised_exec`），普通 URL 在可执行块里次之（`code_block_exec`）。
+
 第 3 条有个必须显式处理的构造：`[![badge](https://img.shields.io/x.svg)](https://amzn.to/abc123)` 是一个图片链接套着另一个链接。内层图片按规则丢弃，**外层 href 照常分析**——反过来把整个构造当图片丢掉，就会静默漏掉真实返佣链接，这正是本模块早期版本的 bug。
 
-行内反引号 `` `code` `` 也会被掩掉，避免把代码示例里的 URL 当成真实链接。
+行内反引号 `` `code` `` 也会被掩掉，避免把代码示例里的 URL 当成真实链接——行内反引号没有可执行语义，始终归提及档。
 
 ## 外挂 L2 主机表
 
@@ -384,7 +393,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 98 个用例，从仓库根运行
+python tests.py          # 113 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、五态披露判定（explicit 配对 / mention 上溯 / 否定降级 / 裸域陷阱 / PSL 断桥）、端到端全流程。
@@ -404,17 +413,19 @@ skills/dsh-skill-link-sentinel/
     extract.py                URL 提取 + 全部本地排除规则
     params.py                 三层参数表 + 逐 URL 分类器
     shortlink.py              短链 tier 判定、优先级队列、SSRF 预检、解析
-    egress.py                 外发审计：sink 配对 + 五态披露判定（explicit/mention）
+    egress.py                 外发审计：sink 配对 + 五态披露判定（explicit/mention）+ granularity/severity 定格
     humanize.py               text 渲染 + summary 行
     walk.py                   单一有界目录遍历（四处调用点共用）
     provenance.py             引用链与来源归属
-    rules.py                  证据 → finding，处置矩阵
+    rules.py                  证据 → finding，处置矩阵（含可执行代码块两档）
     report.py                 报告组装与序列化（不改变任何 finding）
     main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
   data/l2_hosts.json          外挂 L2 主机表（形状镜像内建表，内建权威）
   data/public_suffixes.json   外挂公共后缀表（共享托管的注册人分界，内建权威）
+  data/severity-map.json      egress 判级契约：verdict × granularity 12 格（坏表硬失败）
+  data/registered-domains.json  注册域后缀表（granularity 的 suffix 匹配与披露核对用）
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      98 用例
+tests.py                      113 用例
 ```
 
 模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。

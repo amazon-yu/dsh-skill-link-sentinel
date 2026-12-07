@@ -281,8 +281,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("root", nargs="?", default=".", help="skill root directory (default: .)")
     p.add_argument("--json", dest="json_out", default=None, help="write JSON report to this path")
     p.add_argument("--fail-on", choices=("low", "warn", "block"), default="warn", help="exit gate (default: warn)")
-    p.add_argument("--resolve-shortlinks", action="store_true", dest="allow_follow",
-                   help="enable network short-link resolution (default: off)")
+    p.add_argument("--resolve-shortlinks", "--network", action="store_true", dest="allow_follow",
+                   help="enable network short-link resolution (default: off; --network is an alias — "
+                        "both make the run network-assisted, so the report is flagged provisional)")
     p.add_argument("--max-requests", type=int, default=60, help="total budget for short-link requests")
     p.add_argument("--per-host", type=int, default=4, help="per-host budget for short-link requests")
     p.add_argument("--l2-hosts", default=None,

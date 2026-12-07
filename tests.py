@@ -11,11 +11,13 @@ supposed to hold; a failure here means that rule has regressed.
 from __future__ import annotations
 
 import json
+import io
 import os
 import shutil
 import sys
 import tempfile
 import traceback
+from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 
@@ -95,6 +97,11 @@ def test(fn):
 def eq(got, want, note=""):
     if got != want:
         raise AssertionError(f"{note + ': ' if note else ''}got {got!r}, want {want!r}")
+
+
+def ok(condition, note=""):
+    if not condition:
+        raise AssertionError(note or "condition failed")
 
 
 # ---------------------------------------------------------------- params ----
@@ -2196,10 +2203,6 @@ def run(verbose: bool = False) -> int:
     return 0 if not failures else 1
 
 
-if __name__ == "__main__":
-    sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))
-
-
 # ------------------------------------------------- severity-map.json (R3) ----
 @test
 def t89_severity_map_shape_and_lookup_contract():
@@ -2223,8 +2226,8 @@ def t89_severity_map_shape_and_lookup_contract():
             else:
                 graded += 1
                 assert sev in {"high", "mid", "low"}, (verdict, gran, sev)
-    eq(na, 5, "exactly 5 impossible combinations carry explicit N/A")
-    eq(graded, 7, "the ruling pins 7 severity-carrying cells (3+2+2)")
+    eq(na, 4, "exactly 4 impossible combinations carry explicit N/A")
+    eq(graded, 8, "8 graded cells = 7 severity-carrying (3+2+2 as ruled) + 1 informational floor (no-egress none->low)")
     # the pinned corners of the ruling
     eq(egress.severity_for("undeclared-egress", "none"), "high")   # doubao N3: top of the band
     eq(egress.severity_for("undeclared-egress", "full"), "mid")
@@ -2339,3 +2342,71 @@ def t90_granularity_fixtures_end_to_end():
     eq(res.verdict, "no-egress")
     eq(m.granularity, "none")
     eq(block["severity"], "low")
+
+
+# ------------------------------------------- --network / provisional (R3) ----
+@test
+def t91_network_alias_provisional_flag_and_snapshot_shell():
+    """--network is a first-class alias of --resolve-shortlinks (same dest);
+    a network-assisted report is flagged provisional with a non-reproducibility
+    warning while the exit-code gate stays untouched; export_census --network
+    wraps the unchanged aggregate in a snapshot shell (snapshot_at + note +
+    provenance{tool, commit})."""
+    # 1) CLI alias: both flags feed the same dest.
+    p = cli.build_parser()
+    eq(p.parse_args(["--network", "."]).allow_follow, True)
+    eq(p.parse_args(["--resolve-shortlinks", "."]).allow_follow, True)
+    eq(p.parse_args(["."]).allow_follow, False)
+
+    # 2) Report: provisional flips with network_enabled and carries the
+    #    non-reproducibility warning; the offline report is not provisional.
+    sig = _signal("https://amzn.to/3xYzAbC", tier=Tier.L2)
+    f = make_finding(sig)
+    metrics = Metrics(det=DetMetrics(), network=NetworkMetrics(), network_enabled=True)
+    net_report = build_report([f], metrics, network_enabled=True)
+    eq(net_report["provisional"], True)
+    eq(net_report["verdict_scope"], "network-assisted")
+    ok(any("NOT reproducible" in w or "不可复现" in w for w in net_report["summary"]["warnings"]),
+       "network-assisted report must warn that it is provisional/not reproducible")
+    offline_report = build_report([f], Metrics(det=DetMetrics(), network=NetworkMetrics(),
+                                               network_enabled=False))
+    eq(offline_report["provisional"], False)
+    ok(not any("provisional" in w for w in offline_report["summary"]["warnings"]),
+       "offline report must not carry the provisional warning")
+
+    # 3) export_census --network wraps (never mutates) the aggregate.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "export_census", SKILL_ROOT / "scripts" / "export_census.py")
+    ec = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ec)
+    tmp = Path(tempfile.mkdtemp(prefix="sentinel-census-"))
+    try:
+        docs = [("clean", "clean"), ("und", "undeclared-egress")]
+        for name, verdict in docs:
+            doc = {"meta": {"repo": name},
+                   "report": {"verdict": verdict, "findings": [],
+                              "egress": {"verdict": verdict}}}
+            (tmp / f"{name}__repo.json").write_text(json.dumps(doc), encoding="utf-8")
+        buf_offline, buf_network = io.StringIO(), io.StringIO()
+        with redirect_stdout(buf_offline):
+            eq(ec.main(["--results", str(tmp)]), 0)
+        with redirect_stdout(buf_network):
+            eq(ec.main(["--results", str(tmp), "--network"]), 0)
+        offline = json.loads(buf_offline.getvalue())
+        shell = json.loads(buf_network.getvalue())
+        # The shell adds exactly snapshot_at + note + provenance + results,
+        # and "results" is the byte-identical offline aggregate.
+        eq(sorted(shell.keys()), ["note", "provenance", "results", "snapshot_at"])
+        eq(shell["results"], offline)
+        ok(shell["snapshot_at"].endswith("Z") and "T" in shell["snapshot_at"],
+           "snapshot_at must be UTC ISO-8601")
+        ok(shell["note"] == ec.NON_REPRODUCIBLE_NOTE, "note must be the non-reproducibility text")
+        eq(shell["provenance"]["tool"], "dsh-skill-link-sentinel")
+        ok(len(shell["provenance"]["commit"]) >= 7, "provenance.commit must carry the tool commit")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))

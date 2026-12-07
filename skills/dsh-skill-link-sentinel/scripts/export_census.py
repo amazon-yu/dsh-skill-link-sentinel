@@ -22,12 +22,23 @@ per egress verdict, with a per-repo table in which held repos appear as
   * scanned == published + held
   * every verdict count equals the number of rows carrying it,
     including the held placeholder rows (they carry verdict "held").
+
+Network snapshot mode (--network, ruling R3 topic 4)
+----------------------------------------------------
+Wraps the same aggregate in a provenance shell for publication at
+census/current/network/snapshot.json: the shell carries snapshot_at
+(UTC), the non-reproducibility note, and provenance {tool, commit}.
+The network mode exists because a network-assisted census is a live
+snapshot, not a deterministic export — the shell says so next to the
+data, and the commit pins which tool version produced it. The offline
+aggregate itself is unchanged by --network.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -36,6 +47,20 @@ from typing import Any, Dict, List, Optional
 PROG = "export_census"
 
 PENDING = "pending-notification"
+
+NON_REPRODUCIBLE_NOTE = "此结果不可复现，重跑会不同（live snapshot; a rerun can differ）"
+
+
+def _tool_commit() -> str:
+    """Best-effort short commit hash of this checkout; 'unknown' outside git."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=10, check=True,
+        )
+        return out.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
 
 
 def _parse_ts(value: str) -> datetime:
@@ -159,6 +184,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="docs/notifications.json event log (default: none)")
     ap.add_argument("--out", type=Path, default=None,
                     help="write aggregate JSON here (default: stdout)")
+    ap.add_argument("--network", action="store_true",
+                    help="wrap the aggregate in a network snapshot shell (snapshot_at + "
+                         "non-reproducibility note + provenance{tool, commit}) for publication at "
+                         "census/current/network/snapshot.json; the aggregate itself is unchanged")
     args = ap.parse_args(argv)
 
     if not args.results.is_dir():
@@ -172,12 +201,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 3
     aggregate = build_aggregate(rows, log)
 
-    text = json.dumps(aggregate, ensure_ascii=False, indent=2) + "\n"
+    payload: Dict[str, Any] = aggregate
+    if args.network:
+        # Network snapshot shell (R3 topic 4): a network-assisted census is a
+        # live snapshot, not a deterministic export. The shell carries the
+        # UTC timestamp, the non-reproducibility note, and the exact tool
+        # commit, so the reader knows what produced the numbers and that a
+        # rerun will differ. It wraps — never mutates — the aggregate.
+        payload = {
+            "snapshot_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "note": NON_REPRODUCIBLE_NOTE,
+            "provenance": {
+                "tool": "dsh-skill-link-sentinel",
+                "commit": _tool_commit(),
+            },
+            "results": aggregate,
+        }
+
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text, encoding="utf-8")
         print(f"{PROG}: wrote {args.out} "
-              f"({aggregate['published']} published, {aggregate['held']} held)")
+              f"({aggregate['published']} published, {aggregate['held']} held)"
+              + (" [network snapshot]" if args.network else ""))
     else:
         sys.stdout.write(text)
     return 0
