@@ -12,10 +12,12 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
+from .egress import scan_egress
 from .extract import extract_links
 from .params import classify_params, split_url
 from .provenance import build_skill_index, resolve_provenance
-from .report import EXIT_SCAN_ERROR, emit_report, exit_code_for, findings_by_grade, verdict_of
+from .report import (EXIT_SCAN_ERROR, emit_report, exit_code_for, findings_by_grade,
+                     overall_verdict, verdict_of)
 from .rules import make_finding, make_unresolved_finding, merge_findings, sort_findings
 from .shortlink import (
     L2_HOSTS,
@@ -236,8 +238,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--self-exclude", action="store_true", dest="self_exclude",
                    help="skip this tool's own skill directory (name + a scanner/ subdir), so its demo links "
                         "in SKILL.md are not reported against the repo that ships it")
+    p.add_argument("--audit-egress", action="store_true", dest="audit_egress",
+                   help="also statically audit what the scanned code sends off the machine and whether the "
+                        "repository says where (default: off)")
     p.add_argument("--quiet", action="store_true", help="only print the summary line")
     return p
+
+
+def _self_dir(root: Path) -> Optional[Path]:
+    """Where this tool itself lives, so --self-exclude can skip it.
+
+    Resolved from this file rather than from the caller's cwd, because the two
+    differ whenever the scanner is invoked from outside its own tree.
+    """
+    here = Path(__file__).resolve().parent
+    return here.parent if here.name == "scanner" else here
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -246,16 +261,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     findings, metrics = scan(root, allow_follow=args.allow_follow, max_requests=args.max_requests,
                              per_host=args.per_host, l2_path=args.l2_hosts,
                              skip_self=getattr(args, "self_exclude", False))
+    egress = None
+    if getattr(args, "audit_egress", False):
+        egress = scan_egress(root, skip_self=getattr(args, "self_exclude", False),
+                             self_dir=_self_dir(root))
     text = emit_report(findings, metrics, args.json_out, network_enabled=args.allow_follow,
-                       fail_on=args.fail_on)
-    verdict = verdict_of(findings, metrics, fail_on=args.fail_on)
+                       fail_on=args.fail_on, egress=egress)
+    verdict = overall_verdict(verdict_of(findings, metrics, fail_on=args.fail_on),
+                              egress.verdict if egress else None)
     if args.quiet:
         counts = metrics.findings_by_grade
         suffix = "" if verdict == "clean" else f" verdict={verdict}"
-        print(f"findings={len(findings)} A={counts.get('A',0)} B={counts.get('B',0)} C={counts.get('C',0)}{suffix}")
+        line = f"findings={len(findings)} A={counts.get('A',0)} B={counts.get('B',0)} C={counts.get('C',0)}{suffix}"
+        if egress is not None:
+            line += f" egress={egress.verdict} egress_findings={len(egress.findings)}"
+        print(line)
     else:
         print(text)
-    code = exit_code_for(findings, fail_on=args.fail_on, scan_error=metrics.scan_errors > 0)
+    code = exit_code_for(findings, fail_on=args.fail_on, scan_error=metrics.scan_errors > 0,
+                         egress=egress)
     return code
 
 

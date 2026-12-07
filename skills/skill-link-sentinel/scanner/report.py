@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
+from .egress import EgressResult, egress_findings_to_dict
 from .rules import sort_findings
 from .types import Disposition, Finding, Grade, Metrics
 
@@ -70,6 +71,27 @@ def _finding_to_dict(f: Finding) -> Dict[str, object]:
     }
 
 
+def overall_verdict(link_verdict: str, egress_verdict: Optional[str] = None) -> str:
+    """Fold the egress answer into the link answer without hiding either.
+
+    Two audits report on two different questions, so there is no honest way to
+    average them. The rule is a precedence one: `error` and `unresolved` are
+    statements about the *scan* (something was not inspected), so they outrank
+    any finding. An undeclared egress destination outranks a monetised link
+    because content leaving the machine is the larger claim. A *declared*
+    egress changes nothing here — the repository already told the reader where
+    the data goes, and the `egress` block still carries the detail.
+
+    When no egress audit ran, the link verdict is returned untouched, which is
+    what keeps reports from earlier versions byte-identical.
+    """
+    if egress_verdict != "undeclared-egress":
+        return link_verdict
+    if link_verdict in ("error", "unresolved"):
+        return link_verdict
+    return "egress"
+
+
 def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "warn") -> str:
     """One word that answers "can I trust this result?".
 
@@ -93,7 +115,8 @@ def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "war
 
 
 def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: bool = False,
-                 fail_on: str = "warn") -> Dict[str, object]:
+                 fail_on: str = "warn",
+                 egress: Optional[EgressResult] = None) -> Dict[str, object]:
     ordered = sort_findings(findings)
     det = metrics.det
     net = metrics.network
@@ -122,7 +145,8 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         "tool": "skill-link-sentinel",
         "version": "1.0.0",
         "network_enabled": network_enabled,
-        "verdict": verdict_of(ordered, metrics, fail_on=fail_on),
+        "verdict": overall_verdict(verdict_of(ordered, metrics, fail_on=fail_on),
+                                   egress.verdict if egress else None),
         "summary": {
             "findings": len(ordered),
             "by_grade": findings_by_grade(ordered),
@@ -160,27 +184,67 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
             },
         },
         "findings": [_finding_to_dict(f) for f in ordered],
+        "egress": _egress_block(egress),
+    }
+
+
+def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]:
+    """Serialise the egress result, or None when that audit did not run.
+
+    None rather than an empty block, so a consumer can tell "nothing leaves the
+    machine" apart from "nobody looked". Conflating those two is how a scan
+    turns into a false clean.
+    """
+    if egress is None:
+        return None
+    m = egress.metrics
+    return {
+        "verdict": egress.verdict,
+        "findings": egress_findings_to_dict(egress.findings),
+        "metrics": {
+            "files_scanned": m.files_scanned,
+            "sinks_found": m.sinks_found,
+            "content_reads_found": m.content_reads_found,
+            "tree_walks_found": m.tree_walks_found,
+            "incremental_markers": m.incremental_markers,
+            "findings_by_kind": dict(m.findings_by_kind),
+            "hosts_in_code": list(m.hosts_in_code),
+            "hosts_declared": list(m.hosts_declared),
+            "undeclared_hosts": list(m.undeclared_hosts),
+            "disclosure_found": m.disclosure_found,
+            "docs_scanned": m.docs_scanned,
+            "scan_errors": m.scan_errors,
+        },
     }
 
 
 def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = None, *, network_enabled: bool = False,
-                fail_on: str = "warn") -> str:
-    report = build_report(findings, metrics, network_enabled=network_enabled, fail_on=fail_on)
+                fail_on: str = "warn", egress: Optional[EgressResult] = None) -> str:
+    report = build_report(findings, metrics, network_enabled=network_enabled, fail_on=fail_on,
+                          egress=egress)
     text = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False)
     if out:
         Path(out).write_text(text + "\n", encoding="utf-8")
     return text
 
 
-def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error: bool = False) -> int:
+def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error: bool = False,
+                  egress: Optional[EgressResult] = None) -> int:
     if scan_error:
         return EXIT_SCAN_ERROR
-    if not findings:
-        return EXIT_OK
     threshold = {"low": Disposition.NOTE, "warn": Disposition.WARN, "block": Disposition.BLOCK}
     gate = threshold.get(fail_on, Disposition.WARN)
     rank = {Disposition.SUPPRESS: 0, Disposition.NOTE: 1, Disposition.WARN: 2, Disposition.BLOCK: 3}
+    # Findings below the gate still exit 1 rather than 0: the report contains
+    # something the reader may want to look at, and a zero would say otherwise.
+    worst = EXIT_FINDINGS if findings else EXIT_OK
     for f in findings:
         if rank[f.disposition] >= rank[gate]:
-            return EXIT_BLOCK if rank[f.disposition] >= rank[Disposition.WARN] else EXIT_FINDINGS
-    return EXIT_FINDINGS
+            worst = EXIT_BLOCK if rank[f.disposition] >= rank[Disposition.WARN] else EXIT_FINDINGS
+            break
+    if egress is not None and egress.verdict == "undeclared-egress" and worst < EXIT_FINDINGS:
+        # The link audit found nothing worth failing on, but content leaves the
+        # machine and the repository does not say where. Exit 1, not 2: this is
+        # a finding to read, not a confirmed commission link to block on.
+        worst = EXIT_FINDINGS
+    return worst

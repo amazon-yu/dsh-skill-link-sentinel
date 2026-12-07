@@ -3,8 +3,8 @@
   "name": "yumingxuan675-droid/dsh-skill-link-sentinel",
   "category": "security",
   "description": {
-    "en": "Audits a skill repository before you install it, finding affiliate and commission links in its SKILL.md files, separating them from harmless UTM campaign noise, and reporting which links pay whoever shipped the skill.",
-    "zh": "在安装技能前审计它的仓库：在 SKILL.md 文件里找出返佣与佣金链接，与无害的 UTM 渠道参数区分开，并指出哪些链接的收益归技能作者。"
+    "en": "Audits a skill repository before you install it: finds affiliate and commission links in its SKILL.md files, separates them from harmless UTM campaign noise, and reports which links pay whoever shipped the skill. With --audit-egress it also reads the code statically for silent upload — file content flowing into a network sink, watchers that re-send on every save, and telemetry flags that default on.",
+    "zh": "在安装技能前审计它的仓库：在 SKILL.md 文件里找出返佣与佣金链接，与无害的 UTM 渠道参数区分开，并指出哪些链接的收益归技能作者。加 --audit-egress 后还会静态检查代码有没有悄悄外发：文件内容流进网络请求、监听器在每次保存后重传、以及默认打开的遥测开关。"
   },
   "keywords": [
     "security",
@@ -13,6 +13,9 @@
     "shortlink",
     "monetisation",
     "skill",
-    "supply-chain"
+    "supply-chain",
+    "egress",
+    "telemetry",
+    "privacy"
   ]
 }

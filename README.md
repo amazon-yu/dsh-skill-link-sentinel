@@ -19,7 +19,7 @@
 | 上下文参数升级 | `ref` / `spm` / `from` / `partner` 等弱参数，配合强返佣参数或 L2 主机同现 | 升级为可成案证据 |
 | 示例域名 / 占位符 | `example.com`、`your_id`、`YOUR_AFF_ID`、`{placeholder}` | 排除，只计数 |
 
-**明确不做**：不检测普通外链，不把 UTM 当证据，不对未开启网络的短链做任何猜测。`utm_*`、`gclid`、`fbclid` 一类只进 metrics。
+**明确不做**：不检测普通外链，不把 UTM 当证据，不对未开启网络的短链做任何猜测。`utm_*`、`gclid`、`fbclid` 一类只进 metrics。外发审计（`--audit-egress`）只覆盖源码字面量里的 sink、监听器与默认开关，不做运行时抓包，也看不见混淆后的 host 与原生二进制。
 
 ## 为什么这样切分
 
@@ -60,6 +60,7 @@ python skills/skill-link-sentinel/scripts/run.py [root]
     --json PATH              写 JSON 报告到该路径
     --fail-on {low,warn,block}   退出码闸门，默认 warn
     --resolve-shortlinks     开启短链解析（联网，默认关闭）
+    --audit-egress           静态审计代码有没有偷偷把数据发出去
     --max-requests N         短链请求总预算，默认 60
     --per-host N             单主机请求预算，默认 4
     --l2-hosts PATH          外挂 L2 主机表，覆盖内建表
@@ -74,11 +75,41 @@ python skills/skill-link-sentinel/scripts/run.py [root]
 | 码 | 含义 |
 | --- | --- |
 | 0 | 无发现 |
-| 1 | 有发现但未触及闸门：未解析短链、弱归因、或落在无人引用文件里的变现链接 |
+| 1 | 有发现但未触及闸门：未解析短链、弱归因、落在无人引用文件里的变现链接，或开了 `--audit-egress` 时存在未声明外发 |
 | 2 | 触及闸门（默认 `--fail-on warn` 时即出现 warn/block） |
 | 3 | 扫描本身出错 |
 
 **退出 0 只代表「没找到」，不代表「没东西能藏」。** 通用短链（`bit.ly`、`t.co`）离线无法判定去向——主机名本身不含任何信息——因此未解析的短链会以 INFO finding 计入并强制非零退出。对它报 `findings=0` 恰恰是这个工具要防的假干净。
+
+## 外发审计（`--audit-egress`）
+
+链接审计回答「我点一下谁拿钱」，外发审计回答另一个问题：「它会不会读我的文件然后发出去」。后者才是仓库能通过所有链接检查却依然危险的原因——载荷不是一个链接，是一个 `fetch()`。
+
+**纯静态**：只读代码树，不执行、不联网，只往 JSON 报告里加一个 `egress` 块，不影响上面的链接发现。
+
+| 信号 | 等级 | 含义 |
+| --- | --- | --- |
+| `content_egress` | A | 文件/目录内容被读取，并在约 40 行内流到网络 sink |
+| `incremental_resend` | B | 文件监听器接着 sink——每次保存都重传，不只是安装时传一次 |
+| `opt_out_gap` | B | 遥测/上传开关默认打开，或只能靠硬编码的开关关掉 |
+| `exclusion_gap` | C | 递归遍历没排除 `.git`/`node_modules`，`.env` 和提交历史跟着一起走 |
+| `remote_over_local` | C | 远程调用旁边就有一个已配置的本地实现——本地路径存在，但不是默认 |
+
+`content_egress` 只有在读的是**目录遍历**而不是文件内容时才离开 A 级：名字是比内容更弱的主张，报告里会用 `tree_walk_feeds_network_sink` 标明，而不是借用更高的严重度。
+
+`egress.verdict` 与顶层 `verdict` 刻意分开：
+
+| `egress.verdict` | 含义 |
+| --- | --- |
+| `no-egress` | 全树没有「本地数据 + 网络 sink」的配对 |
+| `declared-egress` | 有 sink，且它连的每个 host 都在仓库自己的文字里点过名 |
+| `undeclared-egress` | 代码里连了某个 host，但仓库任何地方都没提——这才是发现 |
+
+`declared` 是更严也更有用的标准：**它不会因为 README 写了「本工具会使用网络」就放宽**，而是要求文字里点名具体 host。只说「会发一些数据」不算说明「发到哪」，所以 `disclosure_found` 与 `undeclared_hosts` 是独立报告的。
+
+JSON 里 `"egress": null` 表示**没跑这次审计**，永远不等于「没有外发」。别把缺块当成干净。
+
+外发发现不会把退出码抬过 1，也不触发 `--fail-on` 闸门——那个闸门属于变现链接。一个仓库可以因未声明外发退 1，而 `summary.findings` 是 0。
 
 ## verdict 字段
 
@@ -117,7 +148,8 @@ python skills/skill-link-sentinel/scripts/run.py ./skills --fail-on block || { e
     "deterministic": { ... },   // 同树同一结果，两次运行逐字节一致
     "network_dependent": { ... } // 只有开了 --resolve-shortlinks 才会非零
   },
-  "findings": [ ... ]
+  "findings": [ ... ],
+  "egress": null              // 只有开了 --audit-egress 才有内容；null = 没跑，不是没外发
 }
 ```
 

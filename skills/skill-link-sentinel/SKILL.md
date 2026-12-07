@@ -47,6 +47,7 @@ Useful flags:
 --json report.json        # machine-readable, full evidence per finding
 --fail-on block           # exit 2 only when something is actually monetised
 --resolve-shortlinks      # opt-in network resolution, see below
+--audit-egress            # also check whether the code quietly phones home
 --l2-hosts custom.json    # swap the curated monetised-host table
 --self-exclude            # skip this tool's own bundled skill dir when scanning a repo that ships it
 --quiet                   # suppress per-finding lines, keep the summary
@@ -80,10 +81,61 @@ Every JSON report carries a single word that answers *"can I trust this run?"*:
 | `notes` | Only contextual findings, no gate tripped |
 | `monetised` | A finding reached the `--fail-on` gate |
 | `unresolved` | Shortlink destinations were never inspected (offline) — **not** a clean result |
+| `egress` | The link scan is fine, but `--audit-egress` found code that sends data out with no matching disclosure |
 | `error` | The scan itself failed |
 
 `unresolved` outranks `notes`: an unaudited link is a gap in the evidence, not
 a low-severity finding. When you see it, rerun with `--resolve-shortlinks`.
+
+## Egress audit (`--audit-egress`)
+
+A link scan answers *"who gets paid when I click"*. `--audit-egress` answers a
+different question: *"does this thing read my files and send them somewhere?"*
+That second question is why a repo can pass every link check and still be
+dangerous — the payload is not a link, it is a `fetch()`.
+
+It is **static only**. It reads the tree, never executes it, and makes no
+network calls. Turning the flag on changes nothing about the link findings
+above; it adds an `egress` block to the JSON report.
+
+Five signals, in the order they should worry you:
+
+| Signal | Grade | What it means |
+|--------|-------|---------------|
+| `content_egress` | A | File or directory content is read and reaches a network sink within ~40 lines |
+| `incremental_resend` | B | A file watcher feeds a sink — every save re-uploads, not just install |
+| `opt_out_gap` | B | A telemetry/upload flag is enabled by default, or only a hard-coded kill switch turns it off |
+| `exclusion_gap` | C | A recursive walk with no `.git`/`node_modules` exclusion — `.env` and commit history ride along |
+| `remote_over_local` | C | A remote call sits beside a configured local alternative — the local path exists but is not the default |
+
+`content_egress` leaves grade A only when the read is a directory walk rather
+than a file read: names are a smaller claim than contents, and the report says
+`tree_walk_feeds_network_sink` instead of borrowing the higher severity.
+
+The `egress.verdict` field is deliberately separate from `verdict`:
+
+| `egress.verdict` | Meaning |
+|---|---|
+| `no-egress` | No sink paired with local data anywhere in the tree |
+| `declared-egress` | Sinks exist, and every host they reach is named in the repo's own prose |
+| `undeclared-egress` | At least one host is contacted in code but named nowhere — this is the finding |
+
+`declared` is the stricter, more useful bar: it does **not** soften because the
+README says "this tool uses the network". It asks whether the prose names the
+specific host. A disclosure that only says *some* data leaves is not a
+disclosure of *where*, so `disclosure_found` and `undeclared_hosts` are
+reported independently.
+
+`"egress": null` in the JSON means the audit did not run — it never means "no
+egress found". Do not read a missing block as a clean result.
+
+Findings are pinned to `file:line` and carry their grade, severity, the rule
+that fired, and a `paired_with` pointer to the sink they were matched against,
+so a finding can be argued with rather than believed.
+
+Egress findings do not raise the exit code past `1`, and they never fire the
+`--fail-on` gate — that gate belongs to monetised links. A repo can exit `1`
+for undeclared egress while `summary.findings` is `0`.
 
 ## How to read the report
 
@@ -145,8 +197,13 @@ look, **C** contextual, reported but not actionable.
 
 - It does not judge whether an affiliate link is *wrong* — disclosure norms differ.
   It reports that money moves, the file and line, and who is paid.
-- It does not execute the skill, read its Python/JS for malice, or audit network
-  behaviour. Pair it with a code read before trusting anything.
+- It does not execute the skill or read its Python/JS for malice. `--audit-egress`
+  is a static read of declared behaviour — sink calls, watchers, default-on
+  flags — not a runtime trace and not a malware verdict. Pair it with a code read
+  before trusting anything.
+- `--audit-egress` only sees what is written literally in the source. Obfuscated
+  sinks, dynamically built hostnames, and native binaries are outside what a
+  regex over text can claim.
 - The L2 host table in `data/l2_hosts.json` is hand-curated. It has no signature;
   `--l2-hosts` exists so you can supply your own.
 
