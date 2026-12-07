@@ -24,6 +24,15 @@ from .models import LinkSignal
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'`\]\)\|]+", re.IGNORECASE)
 
+# Invisible characters an adversary can splice into or around a URL so that
+# human eyes see one thing while the parser stitches together another. They
+# are stripped from candidate URLs before any further classification, and a
+# hit is recorded so the audit can account for the file. U+200B/200C/200D
+# (zero-width space / non-joiner / joiner), U+2060 (word joiner), U+FEFF
+# (BOM used mid-file) and the tag characters U+FE00-FE0F (variation
+# selectors, abused to alter how a URL renders).
+_ZW_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufe00-\ufe0f\ufeff]")
+
 # `[![alt](img)](href)` must be matched before the plain link form, because the
 # plain form would only see the inner `[alt](img)` pair.
 _NESTED_RE = re.compile(
@@ -244,6 +253,7 @@ def extract_links(text: str, source_file: str) -> Tuple[Tuple[LinkSignal, ...], 
         "excluded_placeholder": 0,
         "excluded_example_domain": 0,
         "excluded_image_url": 0,
+        "zero_width_stripped": 0,
     }
 
     # Blank out code first so offsets stay stable, then classify against the
@@ -282,7 +292,14 @@ def extract_links(text: str, source_file: str) -> Tuple[Tuple[LinkSignal, ...], 
     signals: List[LinkSignal] = []
 
     def emit(url: str, pos: int, *, image: bool = False, wrapped: bool = False) -> None:
-        url = url.rstrip(".,;:!?)]}'\"")
+        # Adversarial hygiene: strip invisible characters before the trailing
+        # punctuation trim, so a URL like `https://a.example-<ZWSP>aff.com`
+        # resolves to the host an intended reader would actually visit — and
+        # the one the scanner must judge.
+        stripped = _ZW_RE.sub("", url)
+        if stripped != url:
+            counters["zero_width_stripped"] += 1
+        url = stripped.rstrip(".,;:!?)]}'\"")
         if not url:
             return
         if url in seen:
