@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -63,14 +64,33 @@ def _bootstrap() -> None:
 
 
 def load_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
-    """Read and validate the manifest. Returns a list of raw entries."""
+    """Read and validate the manifest. Returns a list of raw entries.
+
+    Accepts a JSON document (object with "repos", or a bare array) or JSONL
+    (one entry object per line) — JSONL is what the incremental fetcher
+    writes, so a half-finished fetch session still audits cleanly.
+    """
     try:
-        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        text = manifest_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise SystemExit(f"survey: cannot read manifest {manifest_path}: {exc}")
-    except ValueError as exc:
-        raise SystemExit(f"survey: manifest is not valid JSON: {manifest_path}: {exc}")
-    entries = raw.get("repos") if isinstance(raw, dict) else raw
+    try:
+        raw: Any = json.loads(text)
+    except ValueError:
+        raw = None
+        entries: List[Dict[str, Any]] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError as exc:
+                raise SystemExit(
+                    f"survey: manifest is neither JSON nor JSONL: {manifest_path}: {exc}")
+            entries.append(obj)
+    else:
+        entries = raw.get("repos") if isinstance(raw, dict) else raw
     if not isinstance(entries, list) or not entries:
         raise SystemExit("survey: manifest must be a non-empty array (or {\"repos\": [...]})")
     for i, entry in enumerate(entries):
@@ -91,8 +111,13 @@ def entry_name(entry: Dict[str, Any], index: int) -> str:
 
 
 def _git(args: List[str], *, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    proxy = env.pop("SURVEY_GIT_PROXY", "")
+    if proxy:
+        env["HTTPS_PROXY"] = env["HTTP_PROXY"] = proxy
+        env["https_proxy"] = env["http_proxy"] = proxy
     return subprocess.run(["git", *args], cwd=str(cwd) if cwd else None,
-                          capture_output=True, text=True, timeout=CLONE_TIMEOUT_S)
+                          capture_output=True, text=True, timeout=CLONE_TIMEOUT_S, env=env)
 
 
 def obtain(entry: Dict[str, Any], workdir: Path, name: str,
@@ -103,11 +128,15 @@ def obtain(entry: Dict[str, Any], workdir: Path, name: str,
     with meta["error"] set; the caller records the failure and moves on.
     """
     meta: Dict[str, Any] = {"name": name}
+    subpath = str(entry.get("subpath") or "").strip("/")
+    if subpath:
+        meta["subpath"] = subpath
     local = entry.get("path")
     if local:
         root = Path(local)
         if not root.is_absolute():
             root = (manifest_dir / root).resolve()
+        root = root / subpath if subpath else root
         meta["mode"], meta["source"] = "local", str(root)
         if not root.is_dir():
             meta["error"] = f"local path is not a directory: {root}"
@@ -138,6 +167,12 @@ def obtain(entry: Dict[str, Any], workdir: Path, name: str,
     head = _git(["rev-parse", "HEAD"], cwd=dest)
     if head.returncode == 0:
         meta["commit"] = head.stdout.strip()
+    if subpath:
+        scoped = dest / subpath
+        if not scoped.is_dir():
+            meta["error"] = f"subpath is not a directory in the cloned tree: {subpath}"
+            return None, meta
+        return scoped, meta
     return dest, meta
 
 
@@ -219,6 +254,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--out", required=True, help="output directory (results/ + summary)")
     parser.add_argument("--limit", type=int, default=None,
                         help="process at most N entries (batching long manifests)")
+    parser.add_argument("--resume", action="store_true",
+                        help="skip entries whose per-repo result already exists in --out/results")
     parser.add_argument("--keep-clones", action="store_true",
                         help="keep cloned trees for debugging (default: removed per repo)")
     args = parser.parse_args(argv)
@@ -234,9 +271,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     workdir = out_dir / "clones"
     workdir.mkdir(parents=True, exist_ok=True)
 
+    done_names = set()
+    if args.resume:
+        for prior in results_dir.glob("*.json"):
+            try:
+                if "report" in json.loads(prior.read_text(encoding="utf-8")):
+                    done_names.add(prior.stem)
+            except (OSError, ValueError):
+                continue  # unreadable/partial result: retry this entry
+        if done_names:
+            print(f"[survey] resume: {len(done_names)} entries already audited",
+                  file=sys.stderr)
+
     results: List[Dict[str, Any]] = []
     for i, entry in enumerate(entries):
         name = entry_name(entry, i)
+        if name in done_names:
+            print(f"[survey] {i + 1}/{len(entries)} {name}: SKIP (resume)", file=sys.stderr)
+            continue
         started = time.monotonic()
         root, meta = obtain(entry, workdir, name, manifest_path.parent)
         if root is None:
