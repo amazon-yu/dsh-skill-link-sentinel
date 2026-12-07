@@ -129,9 +129,14 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
         ev = egress.get("verdict", "no-egress")
         if ev == "no-egress":
             body = "no code path reads local data and sends it anywhere"
-        elif ev == "declared-egress":
-            hosts = ", ".join(egress.get("metrics", {}).get("hosts_declared", [])) or "none"
-            body = f"code sends data out, but every destination is disclosed in the docs ({hosts})"
+        elif ev == "declared-explicit":
+            hosts = ", ".join(egress.get("metrics", {}).get("hosts_declared_explicit", [])) or "none"
+            body = (f"code sends data out, and the docs say so with the same "
+                    f"host and a stated purpose ({hosts})")
+        elif ev == "declared-mention":
+            hosts = ", ".join(egress.get("metrics", {}).get("hosts_declared_mention", [])) or "none"
+            body = (f"code sends data out to {hosts}; the docs name the host "
+                    f"but never state what it is used for")
         elif ev == "unknown-incomplete":
             errs = egress.get("metrics", {}).get("scan_errors", 0)
             body = (f"egress audit incomplete ({errs} unreadable source(s)) — "
@@ -142,7 +147,8 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
                     f"which the repository does not disclose")
         col = _VERDICT_STYLE.get(
             {"undeclared-egress": "egress",
-             "declared-egress": "notes",
+             "declared-explicit": "clean",
+             "declared-mention": "notes",
              "unknown-incomplete": "notes"}.get(ev, ev), (_DIM, ""))[0]
         out.append(f"  {_paint(ev, col, color)}: {body}")
         ef = egress.get("findings") or []

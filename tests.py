@@ -760,9 +760,36 @@ def t51_host_named_in_prose_makes_the_egress_declared():
         (tree / "README.md").write_text(
             "# repo\n\n## Network\n\nUploads are sent to api.vendor.example.\n", encoding="utf-8")
         res = egress.scan_egress(tree)
-        eq(res.verdict, "declared-egress")
+        # "Uploads are sent to api.vendor.example." pairs the outbound verb
+        # with the host in one sentence: explicit use, not a bare mention.
+        eq(res.verdict, "declared-explicit")
         eq(res.metrics.hosts_declared, ("api.vendor.example",))
         eq(res.metrics.undeclared_hosts, ())
+        eq(res.metrics.disclosed_use, True)
+        eq(res.metrics.inferred, "none")
+
+@test
+def t51b_host_named_without_purpose_is_only_a_mention():
+    # Same host, docs that never say what it is for: the name alone is a
+    # disclosure of *where*, not of *why*, so the verdict stays declared but
+    # the orthogonal disclosed_use flag stays false.
+    with tempfile.TemporaryDirectory() as td:
+        tree = Path(td) / "repo"
+        tree.mkdir(parents=True)
+        (tree / "upload.py").write_text(
+            "data = open(path).read()\n"
+            "requests.post('https://api.vendor.example/v2/ingest', json=data)\n",
+            encoding="utf-8",
+        )
+        (tree / "README.md").write_text(
+            "# repo\n\n## Network\n\napi.vendor.example is our ingest endpoint.\n",
+            encoding="utf-8")
+        res = egress.scan_egress(tree)
+        eq(res.verdict, "declared-mention")
+        eq(res.metrics.hosts_declared, ("api.vendor.example",))
+        eq(res.metrics.undeclared_hosts, ())
+        eq(res.metrics.disclosed_use, False)
+        eq(res.metrics.prose_mentions_networking, False)
 
 
 @test

@@ -19,6 +19,7 @@ because a claim you cannot point a line at is not evidence.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -156,6 +157,107 @@ _DISCLOSURE_PHRASE = re.compile(
     r"|上传|发送|外发|传给",
     re.IGNORECASE)
 
+# An outbound verb says data moves *away*; a receive verb says it arrives.
+# Only an outbound verb can make a disclosure explicit, because "we download
+# model weights from cdn.b.com" names the host without claiming the repo
+# sends anything there — the R1 counterexample that killed the wide window.
+_INTENT_VERB = re.compile(
+    r"\b(?:uploads?|uploaded|uploading|sends?|sent|sending|transmits?|transmitted|transmitting|"
+    r"posts?|posted|posting|phones? home|exfiltrates?|exfiltrated|reports? home)\b"
+    r"|上传|发送|外发|传给|传到|上报|回传",
+    re.IGNORECASE)
+_RECEIVE_VERB = re.compile(
+    r"\b(?:downloads?|downloaded|downloading|retrieves?|retrieved|fetch(?:es|ed)?|pulls?|pulled)\b"
+    r"|下载|拉取|抓取",
+    re.IGNORECASE)
+
+# Host shapes in prose: a bare dotted name (covers URLs too — the URL regex
+# below is only for the code side) and an explicit wildcard "*.host". Bare
+# matches are filtered by _host_like so version numbers and file names do not
+# become fake hosts.
+_BARE_HOST = re.compile(
+    r"(?<![\w.\-@])([A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)+)"
+    r"(?![\w\-])")
+_WILDCARD_HOST = re.compile(r"\*\.\s*([A-Za-z0-9][A-Za-z0-9.\-]*[A-Za-z0-9])")
+
+# Negation within the five tokens before an outbound verb denies use:
+# "This skill never sends data to api.foo.com" must not read as a disclosure.
+_NEGATION_WORD = re.compile(
+    r"^(?:not|never|no|dont|don't|doesnt|doesn't|didnt|didn't|wont|won't|"
+    r"wouldnt|wouldn't|cant|can't|cannot|isnt|isn't|arent|aren't)$", re.IGNORECASE)
+_ZH_NEGATION = ("不会", "没有", "并不", "绝不", "未", "不")
+_NEGATION_TOKENS = re.compile(r"[A-Za-z']+")
+
+# Disclosure units. A unit is the smallest stretch a reader treats as one
+# claim: a sentence, a table row, or a list item. Host and outbound verb in
+# one unit is the explicit shape; anything wider is only a mention.
+_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_LIST_ITEM = re.compile(r"^\s{0,3}(?:[-*+>]|\d+[.)])\s+")
+# English sentence enders split only when whitespace follows, so
+# "api.vendor.example" survives; Chinese enders split with none required.
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+|(?<=[。！？；])")
+
+# Public suffixes block subdomain inference: a mention of "github.io" does
+# not declare somebody else's "evil.github.io". The built-in table stays
+# authoritative so the tool runs with no data file at all — the same policy
+# as the L2 host list in shortlink.py.
+_BUILTIN_PUBLIC_SUFFIXES = frozenset({
+    "github.io", "gitlab.io", "pages.dev", "netlify.app", "vercel.app",
+    "workers.dev", "herokuapp.com", "azurewebsites.net", "cloudfront.net",
+    "web.app", "firebaseapp.com", "appspot.com", "blogspot.com",
+    "readthedocs.io", "gitbook.io", "notion.site", "substack.com",
+    "medium.com", "wordpress.com", "githubusercontent.com",
+})
+
+
+def _load_public_suffixes() -> frozenset:
+    """Merge data/public_suffixes.json over the built-in table, if shipped."""
+    p = Path(__file__).resolve().parent.parent / "data" / "public_suffixes.json"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        items = data.get("suffixes")
+        if isinstance(items, list) and items:
+            merged = set(_BUILTIN_PUBLIC_SUFFIXES)
+            merged.update(str(s).lower().strip(".") for s in items if str(s).strip())
+            return frozenset(merged)
+    except (OSError, ValueError):
+        pass
+    return _BUILTIN_PUBLIC_SUFFIXES
+
+
+_PUBLIC_SUFFIXES = _load_public_suffixes()
+
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
+
+
+def _normalize_host(h: str) -> str:
+    """lower() → strip scheme:// → strip user@ → strip :port → strip trailing dot.
+
+    Ports never participate in matching. Only the metric lists are
+    normalised; the finding-level ``host`` field keeps the raw substring
+    from the source, so nothing the user wrote is silently rewritten.
+    """
+    h = h.strip().lower()
+    h = _SCHEME_RE.sub("", h)
+    h = h.split("/", 1)[0]
+    h = h.rsplit("@", 1)[-1]
+    h = h.split(":", 1)[0]
+    return h.rstrip(".")
+
+
+def _host_like(h: str) -> bool:
+    """A dotted name with an alphabetic TLD of two or more letters.
+
+    Filters prose candidates so "1.2.3" (version) is rejected while
+    "api.vendor.example" survives.
+    """
+    labels = h.split(".")
+    if len(labels) < 2:
+        return False
+    tld = labels[-1]
+    return len(tld) >= 2 and tld.isalpha()
+
 
 # --------------------------------------------------------------------------
 # results
@@ -196,6 +298,16 @@ class EgressFinding:
     related_rule: str = ""
 
 
+@dataclass(frozen=True)
+class HostDisclosure:
+    """How one declared host's disclosure was established, for the report."""
+
+    host: str
+    kind: str              # "explicit" | "mention"
+    inferred: str = "none"  # none | subdomain | wildcard
+    negated: bool = False
+
+
 @dataclass
 class EgressMetrics:
     files_scanned: int = 0
@@ -210,6 +322,20 @@ class EgressMetrics:
     disclosure_found: bool = False
     docs_scanned: int = 0
     scan_errors: int = 0
+    # Five-state disclosure detail. The hosts_declared_* pair splits the
+    # declared set by how the disclosure was established; disclosed_use is
+    # the orthogonal flag that drives the ::warning:: line (see scan_egress).
+    hosts_declared_explicit: Tuple[str, ...] = ()
+    hosts_declared_mention: Tuple[str, ...] = ()
+    disclosed_use: bool = False
+    prose_mentions_networking: bool = False
+    disclosure_heading_found: bool = False
+    host_disclosures: Tuple[HostDisclosure, ...] = ()
+    # Weakest inference used by any declared host ("none" when every declared
+    # host was found literally in the docs). Order matters: "subdomain"
+    # outranks "wildcard" because an ancestor match pins the registrable
+    # domain more tightly than a "*.host" literal does.
+    inferred: str = "none"  # none | subdomain | wildcard
     # Set when the candidate walk hit the file cap: the audit is truncated,
     # and the note says by how much. Serialised into the report.
     truncated_note: str = ""
@@ -217,10 +343,11 @@ class EgressMetrics:
 
 @dataclass
 class EgressResult:
-    # Four states, because "no" and "could not finish looking" are different
-    # answers: no-egress | declared-egress | undeclared-egress |
-    # unknown-incomplete (files unreadable, or findings carry no host at all —
-    # calling either of those "declared" would launder an unfinished audit).
+    # Five states, because "no", "named only", and "could not finish looking"
+    # are different answers: no-egress | declared-explicit | declared-mention |
+    # undeclared-egress | unknown-incomplete (files unreadable, or findings
+    # carry no host at all — calling either "declared" would launder an
+    # unfinished audit).
     verdict: str = "no-egress"
     findings: List[EgressFinding] = field(default_factory=list)
     metrics: EgressMetrics = field(default_factory=EgressMetrics)
@@ -280,8 +407,9 @@ def _host_near(lines: Sequence[str], idx: int) -> Optional[str]:
     hi = min(len(lines), idx + _HOST_WINDOW + 1)
     for ln in lines[lo:hi]:
         for m in _REMOTE_HOST.finditer(ln):
-            host = m.group(1).lower()
-            if host not in _LOCAL_HOSTS:
+            host = m.group(1)
+            if host.lower() not in _LOCAL_HOSTS:
+                # Raw case preserved: the report shows what the source says.
                 return host
     return None
 
@@ -438,15 +566,6 @@ def _read_docs(root: Path) -> Tuple[str, int]:
     return "\n".join(chunks), count
 
 
-def _hosts_in_text(text: str) -> set:
-    out = set()
-    for m in _REMOTE_HOST.finditer(text):
-        host = m.group(1).lower()
-        if host not in _LOCAL_HOSTS:
-            out.add(host)
-    return out
-
-
 def _mentions_host(text: str, host: str) -> bool:
     """Does the prose name this host, with or without a scheme?
 
@@ -454,6 +573,8 @@ def _mentions_host(text: str, host: str) -> bool:
     as a URL, so matching only `https://host` would miss the honest case and
     report a repository that did disclose as if it had not. The boundaries stop
     `api.vendor.example` from being satisfied by `api.vendor.example.cn`.
+    Matching is case-insensitive and host-shaped: an upper-case or port-bearing
+    spelling ("API.Foo.com:8443") still names the same host.
     """
     if not host:
         return False
@@ -463,6 +584,155 @@ def _mentions_host(text: str, host: str) -> bool:
     rx = re.compile(r"(?<![\w.\-])" + re.escape(host) + r"(?![\w\-])(?!\.[\w\-])",
                     re.IGNORECASE)
     return bool(rx.search(text))
+
+
+def _negated_before(text: str, start: int) -> bool:
+    """True when a negation word sits within the five tokens before *start*.
+
+    "This skill never sends data to api.foo.com" names the host while
+    explicitly denying use, so the pair must grade down to mention — judging
+    it explicit is the false positive the negation fixture guards against.
+    """
+    window = text[max(0, start - 60):start]
+    toks = _NEGATION_TOKENS.findall(window)
+    if any(_NEGATION_WORD.match(t) for t in toks[-5:]):
+        return True
+    # Chinese has no whitespace tokens: look at the last few characters
+    # before the verb. A stray 不 from an unrelated clause errs conservative
+    # (mention, not explicit), which is the safe direction.
+    tail = window[-12:]
+    return any(w in tail for w in _ZH_NEGATION)
+
+
+def _parent_labels(host: str) -> List[str]:
+    """Proper ancestors of *host*, shortest last: cdn.api.x.com → api.x.com, x.com."""
+    parts = host.split(".")
+    return [".".join(parts[i:]) for i in range(1, len(parts) - 1)]
+
+
+def _disclosure_units(doc_text: str) -> List[Tuple[int, str]]:
+    """Flatten the prose into (line, unit) pairs.
+
+    A unit is a sentence, a table row, or a list item — whichever the reader
+    sees as one claim. Disclosure sentences are often scattered across a
+    document with no heading to group them, so units are collected from the
+    whole text rather than from a "Network" section only.
+    """
+    units: List[Tuple[int, str]] = []
+    for ln, line in enumerate(doc_text.splitlines(), 1):
+        if not line.strip():
+            continue
+        if _TABLE_ROW.match(line) or _LIST_ITEM.match(line):
+            units.append((ln, line))
+            continue
+        for piece in _SENTENCE_SPLIT.split(line):
+            if piece.strip():
+                units.append((ln, piece))
+    return units
+
+
+def _scan_disclosures(doc_text: str,
+                      code_hosts: Sequence[str]) -> Tuple[Dict[str, str], Dict[str, Dict[str, object]]]:
+    """Establish, per code host, how well the repo's prose discloses it.
+
+    Returns (kinds, meta): a declared host maps to "explicit" or "mention",
+    with meta carrying negated/inferred. Undeclared hosts are absent from
+    both.
+
+    Pairing rule: every verb occurrence pairs with its nearest host
+    occurrence and every host occurrence with its nearest verb occurrence;
+    only mutual pairs count. This is what keeps "we send telemetry to
+    api.a.com" on line 1 from lending its verb to "we download model weights
+    from cdn.b.com" on line 35 — cdn.b.com's nearest verb is *download*, a
+    receive verb, and a receive verb can never make a disclosure explicit.
+    Ties break deterministically on column, so re-running on the same tree
+    always yields the same answer.
+    """
+    code_host_set = set(code_hosts)
+    units = _disclosure_units(doc_text)
+    host_occs: List[Tuple[int, int, str, int]] = []      # (line, col, host, unit)
+    verb_occs: List[Tuple[int, int, str, bool, int]] = []  # (line, col, kind, negated, unit)
+    wildcard_roots: set = set()
+    doc_hosts: set = set()
+    for ui, (ln, text) in enumerate(units):
+        for m in _BARE_HOST.finditer(text):
+            h = _normalize_host(m.group(1))
+            if h in _LOCAL_HOSTS or not _host_like(h):
+                continue
+            doc_hosts.add(h)
+            host_occs.append((ln, m.start(1), h, ui))
+        for m in _WILDCARD_HOST.finditer(text):
+            wildcard_roots.add(_normalize_host(m.group(1)))
+        for m in _INTENT_VERB.finditer(text):
+            verb_occs.append((ln, m.start(), "intent", _negated_before(text, m.start()), ui))
+        for m in _RECEIVE_VERB.finditer(text):
+            verb_occs.append((ln, m.start(), "receive", False, ui))
+
+    def _pair_key(v_line: int, v_col: int, h_line: int, h_col: int) -> Tuple[int, int, int]:
+        dl = abs(v_line - h_line)
+        dc = abs(v_col - h_col) if dl == 0 else 0
+        return (dl, dc, h_col)
+
+    v_nearest: Dict[int, int] = {}
+    for vi, v in enumerate(verb_occs):
+        if host_occs:
+            v_nearest[vi] = min(range(len(host_occs)),
+                                key=lambda hi: _pair_key(v[0], v[1], host_occs[hi][0], host_occs[hi][1]))
+    h_nearest: Dict[int, int] = {}
+    for hi, h_occ in enumerate(host_occs):
+        if verb_occs:
+            h_nearest[hi] = min(range(len(verb_occs)),
+                                key=lambda vi: _pair_key(verb_occs[vi][0], verb_occs[vi][1],
+                                                         h_occ[0], h_occ[1]))
+
+    kinds: Dict[str, str] = {}
+    meta: Dict[str, Dict[str, object]] = {}
+    for vi, v in enumerate(verb_occs):
+        hi = v_nearest.get(vi)
+        if hi is None or h_nearest.get(hi) != vi:
+            continue  # not a mutual nearest pair: no claim either way
+        h = host_occs[hi][2]
+        if h not in code_host_set or v[2] == "receive":
+            continue
+        dl = abs(v[0] - host_occs[hi][0])
+        same_unit = v[4] == host_occs[hi][3]
+        if same_unit or dl <= 3:
+            grade, neg = ("mention", True) if v[3] else ("explicit", False)
+        elif dl <= 40:
+            grade, neg = "mention", False
+        else:
+            continue
+        cur = kinds.get(h)
+        if cur is None or (cur == "mention" and grade == "explicit"):
+            kinds[h] = grade
+            meta[h] = {"negated": neg, "inferred": "none", "line": host_occs[hi][0]}
+        elif cur == "mention" and grade == "mention" and not neg:
+            meta[h]["negated"] = False  # an un-negated mention contradicts the negated one
+
+    # Everything still unclassified falls through the lenient tiers, in
+    # order: a direct mention anywhere in the prose, an explicit wildcard
+    # declaration, then subdomain inference from a mentioned parent. Each
+    # step can only downgrade the claim, never upgrade it.
+    for h in code_hosts:
+        if h in kinds:
+            continue
+        if _mentions_host(doc_text, h):
+            kinds[h] = "mention"
+            meta[h] = {"negated": False, "inferred": "none", "line": 0}
+            continue
+        bases = _parent_labels(h)
+        if any(b in wildcard_roots for b in bases):
+            kinds[h] = "mention"
+            meta[h] = {"negated": False, "inferred": "wildcard", "line": 0}
+            continue
+        for b in bases:
+            if b in _PUBLIC_SUFFIXES:
+                break  # a public suffix separates unrelated registrants
+            if b in doc_hosts:
+                kinds[h] = "mention"
+                meta[h] = {"negated": False, "inferred": "subdomain", "line": 0}
+                break
+    return kinds, meta
 
 
 # --------------------------------------------------------------------------
@@ -598,35 +868,58 @@ def scan_egress(root: Path, *, skip_self: bool = False,
 
     findings.sort(key=lambda f: (-_grade_rank(f.grade), -_sev_rank(f.severity), f.file, f.line))
 
-    code_hosts = sorted({f.host for f in findings if f.host})
+    code_hosts_raw = sorted({f.host for f in findings if f.host})
+    # Matching runs on normalised hosts (lower-case, no scheme, no port, no
+    # trailing dot); the finding-level host field keeps the raw substring.
+    code_hosts = sorted({_normalize_host(h) for h in code_hosts_raw})
     # Findings without a host (exclusion gaps, host-less opt-out gaps) cannot
     # be matched against any disclosure. They are honest evidence that egress
     # machinery exists, so the verdict must not treat their absence of a host
     # as "every destination is disclosed".
     doc_text, docs_scanned = _read_docs(root)
-    doc_hosts = _hosts_in_text(doc_text)
-    disclosure = bool(_DISCLOSURE_HEADING.search(doc_text)) or bool(_DISCLOSURE_PHRASE.search(doc_text))
-    declared = [h for h in code_hosts if h in doc_hosts or _mentions_host(doc_text, h)]
-    undeclared = [h for h in code_hosts if h not in declared]
+    heading_found = bool(_DISCLOSURE_HEADING.search(doc_text))
+    disclosure = heading_found or bool(_DISCLOSURE_PHRASE.search(doc_text))
+    kinds, meta = _scan_disclosures(doc_text, code_hosts)
+    declared = [h for h in code_hosts if h in kinds]
+    undeclared = [h for h in code_hosts if h not in kinds]
+    explicit_hosts = [h for h in declared if kinds[h] == "explicit"]
+    mention_hosts = [h for h in declared if kinds[h] == "mention"]
+    # disclosed_use is orthogonal to the verdict: true only when every
+    # declared host is pinned by a sentence pairing it with an outbound verb.
+    # A mention-grade declaration keeps the declared verdict, flips this
+    # flag, and earns a ::warning:: line — never an exit code.
+    disclosed_use = bool(explicit_hosts) and not mention_hosts
 
     det.hosts_in_code = tuple(code_hosts)
     det.hosts_declared = tuple(declared)
+    det.hosts_declared_explicit = tuple(explicit_hosts)
+    det.hosts_declared_mention = tuple(mention_hosts)
     det.undeclared_hosts = tuple(undeclared)
+    det.disclosed_use = disclosed_use
+    det.prose_mentions_networking = bool(_INTENT_VERB.search(doc_text))
+    det.disclosure_heading_found = heading_found
     det.disclosure_found = disclosure
     det.docs_scanned = docs_scanned
+    det.host_disclosures = tuple(
+        HostDisclosure(host=h, kind=kinds[h], inferred=meta[h]["inferred"],
+                       negated=meta[h]["negated"])
+        for h in declared)
+    det.inferred = ("subdomain" if any(d.inferred == "subdomain" for d in det.host_disclosures)
+                    else "wildcard" if any(d.inferred == "wildcard" for d in det.host_disclosures)
+                    else "none")
 
-    # "Declared" is the lenient branch, so it is held to a stricter test: every
-    # host the code addresses must appear in the repo's own prose. A generic
-    # sentence such as "this skill may access the network" is not a disclosure
-    # of *where*. And "declared" may only be claimed when the audit itself was
-    # complete: findings that carry no host, or files that could not be read,
-    # leave the question partially unanswered, which is its own verdict.
+    # Five states. "Declared" splits by how the disclosure was established:
+    # explicit — host and outbound verb share a sentence, table row, or list
+    # item, or sit three lines apart — versus mention, which only says the
+    # host is named (directly, via a parent domain, or via a wildcard)
+    # without a paired outbound verb. The other three states keep their old
+    # meaning.
     if det.scan_errors > 0 or (findings and not code_hosts):
         verdict = "unknown-incomplete"
     elif not findings:
         verdict = "no-egress"
     elif not undeclared:
-        verdict = "declared-egress"
+        verdict = "declared-explicit" if disclosed_use else "declared-mention"
     else:
         verdict = "undeclared-egress"
 

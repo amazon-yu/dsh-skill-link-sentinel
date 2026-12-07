@@ -215,7 +215,7 @@ def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]
     if egress is None:
         return None
     m = egress.metrics
-    return {
+    out = {
         "verdict": egress.verdict,
         "findings": egress_findings_to_dict(egress.findings),
         "metrics": {
@@ -234,6 +234,19 @@ def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]
             "truncated_note": m.truncated_note,
         },
     }
+    # Five-state fields: additive, so old consumers reading the existing keys
+    # keep working and new consumers get the host-level picture.
+    out["metrics"]["disclosed_use"] = m.disclosed_use
+    out["metrics"]["prose_mentions_networking"] = m.prose_mentions_networking
+    out["metrics"]["disclosure_heading_found"] = m.disclosure_heading_found
+    out["metrics"]["inferred"] = m.inferred
+    out["metrics"]["hosts_declared_explicit"] = list(m.hosts_declared_explicit)
+    out["metrics"]["hosts_declared_mention"] = list(m.hosts_declared_mention)
+    out["host_disclosures"] = [
+        {"host": d.host, "kind": d.kind, "inferred": d.inferred, "negated": d.negated}
+        for d in m.host_disclosures
+    ]
+    return out
 
 
 def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = None, *, network_enabled: bool = False,
@@ -271,13 +284,14 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
         if rank[f.disposition] >= rank[gate]:
             worst = EXIT_BLOCK if rank[f.disposition] >= rank[Disposition.WARN] else EXIT_FINDINGS
             break
-    if egress is not None and worst < EXIT_FINDINGS:
+    if egress is not None and worst < EXIT_SCAN_ERROR:
         # The link audit found nothing worth failing on, but the egress audit
-        # either caught content leaving to an undisclosed destination
-        # (undeclared-egress) or could not finish looking (unknown-incomplete:
-        # unreadable files, or findings that carry no host at all). Both refuse
-        # a clean exit 0. Exit 1, not 2: these are findings to read, not
-        # confirmed commission links to block on.
-        if egress.verdict in ("undeclared-egress", "unknown-incomplete"):
+        # still owes the reader an answer. unknown-incomplete (exit 3) and
+        # undeclared-egress (exit 1) refuse a clean exit; a declared verdict
+        # means the code matched what the docs disclose, so the exit carries
+        # no penalty — the ::warning:: log line handles the residual doubt.
+        if egress.verdict == "unknown-incomplete":
+            worst = EXIT_SCAN_ERROR
+        elif egress.verdict == "undeclared-egress":
             worst = EXIT_FINDINGS
     return worst

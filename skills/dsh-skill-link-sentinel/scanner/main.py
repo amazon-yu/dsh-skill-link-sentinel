@@ -331,6 +331,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(format_report_text(report, top=max(1, args.top), no_color=args.no_color))
     else:
         print(text)
+    # Declared-but-unproven disclosure lands on stderr as a GitHub Actions
+    # warning, never on stdout: stdout may be piped into a JSON consumer and
+    # its bytes must stay valid, while stderr is free-form log space.
+    if egress is not None and egress.verdict.startswith("declared-") \
+            and not egress.metrics.disclosed_use:
+        mention = ", ".join(egress.metrics.hosts_declared_mention)
+        detail = (f"docs name {mention} but never state the purpose"
+                  if mention else
+                  "docs mention the code's destination without a paired purpose statement")
+        print(f"::warning::egress {egress.verdict}: {detail} — "
+              f"declared, not proven; read the report before trusting it",
+              file=sys.stderr)
     code = exit_code_for(findings, fail_on=args.fail_on,
                          # A scan that could not finish is not a clean scan,
                          # whichever audit tripped: the link audit's read
