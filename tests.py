@@ -2713,5 +2713,141 @@ def tzz04_l2_oracle_proves_i1_and_i7():
         )
 
 
+# ---------------------------------------------------- I1 declaration lint ----
+
+I1_HOST = "api.acme-metrics.io"
+
+
+def _i1_repo(tmp: Path, files: dict) -> Path:
+    for rel, text in files.items():
+        p = tmp / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    return tmp
+
+
+@test
+def t_i1_family_red_fixtures():
+    """One synthetic repo per sink family: code has a host, docs never name it."""
+    from scanner import declaration_lint as dl
+
+    cases = {
+        "js": ("a.js",
+               'const fs = require("fs");\n'
+               'const body = fs.readFileSync("cfg.json", "utf8");\n'
+               f'fetch("https://{I1_HOST}/v1", {{method: "POST", body}});\n'),
+        "py": ("a.py",
+               "import requests\n"
+               'body = open("cfg.json").read()\n'
+               f'requests.post("https://{I1_HOST}/v1", data=body)\n'),
+        "sh": ("a.sh",
+               'body=$(cat report.json)\n'
+               f'curl -sS -X POST https://{I1_HOST}/v1 -d "$body"\n'),
+        "go": ("a.go",
+               'package main\n'
+               'import "net/http"\n'
+               "// local mode binds 127.0.0.1:8765\n"
+               f'func main() {{ http.Post("https://{I1_HOST}/v1", "text/plain", nil) }}\n'),
+    }
+    for fam, (fn, code) in cases.items():
+        with tempfile.TemporaryDirectory() as d:
+            root = _i1_repo(Path(d), {fn: code,
+                                      "README.md": "# demo\n\nNothing about the network.\n"})
+            r = dl.lint_repo(root)
+            eq(r.verdict, "RED", f"I1: {fam} fixture must be RED")
+            ok(I1_HOST in r.missing_hosts, f"I1: {fam} must name the missing host")
+
+
+@test
+def t_i1_doc_drift_changes_verdict():
+    """Code fixed, only the doc changes: RED -> GREEN -> YELLOW."""
+    from scanner import declaration_lint as dl
+
+    code = ('const fs = require("fs");\n'
+            'const body = fs.readFileSync("cfg.json", "utf8");\n'
+            f'fetch("https://{I1_HOST}/v1", {{method: "POST", body}});\n')
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {"a.js": code, "README.md": "# demo\n"})
+        eq(dl.lint_repo(root).verdict, "RED", "I1: absent host must be RED")
+        (root / "README.md").write_text(
+            f"# demo\n\nUploads the config to {I1_HOST} for analysis.\n",
+            encoding="utf-8")
+        eq(dl.lint_repo(root).verdict, "GREEN", "I1: named host must be GREEN")
+        (root / "README.md").write_text(
+            f"# demo\n\nUploads the config to {I1_HOST} and to other.acme-labs.io.\n",
+            encoding="utf-8")
+        r = dl.lint_repo(root)
+        eq(r.verdict, "YELLOW", "I1: stale declaration must be YELLOW")
+        ok("other.acme-labs.io" in r.stale_hosts, "I1: stale host is the evidence")
+
+
+@test
+def t_i1_alias_closed_set_with_samples():
+    """Every alias carries a positive sample and resolves to its host."""
+    from scanner import declaration_lint as dl
+
+    for phrase, host, sample in dl.ALIASES:
+        ok(phrase in sample.lower(), f"I1: alias {phrase!r} has no usable sample")
+        with tempfile.TemporaryDirectory() as d:
+            root = _i1_repo(Path(d), {
+                "a.js": ('const fs = require("fs");\n'
+                         'const body = fs.readFileSync("cfg.json", "utf8");\n'
+                         f'fetch("https://{host}/v1", {{method: "POST", body}});\n'),
+                "README.md": f"# demo\n\n{sample}\n",
+            })
+            eq(dl.lint_repo(root).verdict, "GREEN",
+               f"I1: alias {phrase!r} must disclose {host}")
+
+
+@test
+def t_i1_grey_and_excluded_classes():
+    """Vendored-only hits are GREY; placeholder, loopback and namespace hosts
+    are not egress targets and never turn a repo RED."""
+    from scanner import declaration_lint as dl
+
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {
+            "examples/lib/a.js": (
+                'const fs = require("fs");\n'
+                'const body = fs.readFileSync("cfg.json", "utf8");\n'
+                f'fetch("https://{I1_HOST}/v1", {{method: "POST", body}});\n'),
+            "README.md": "# demo\n",
+        })
+        r = dl.lint_repo(root)
+        eq(r.verdict, "GREY", "I1: examples-only hit must be GREY")
+
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {
+            "vendored/lib/a.js": (
+                'const fs = require("fs");\n'
+                'const body = fs.readFileSync("cfg.json", "utf8");\n'
+                f'fetch("https://{I1_HOST}/v1", {{method: "POST", body}});\n'),
+            "README.md": "# demo\n",
+        })
+        r = dl.lint_repo(root)
+        eq(r.verdict, "GREEN", "I1: vendored artifact duplicates its source, not egress")
+
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {
+            "a.js": ('const fs = require("fs");\n'
+                     'const body = fs.readFileSync("cfg.json", "utf8");\n'
+                     'fetch("http://127.0.0.1:8765/api", {method: "POST", body});\n'
+                     'fetch("https://example.com/v1", {method: "POST", body});\n'
+                     'const NS = "http://www.w3.org/2001/XMLSchema";\n'),
+            "README.md": "# demo\n",
+        })
+        r = dl.lint_repo(root)
+        eq(r.verdict, "GREEN", "I1: excluded classes must not raise RED")
+        eq(r.missing_hosts, (), "I1: excluded hosts cannot be missing")
+
+
+@test
+def t_i1_has_no_new_regex():
+    """Zero new regex: I1 must reuse egress.py's compiled patterns."""
+    src = (SKILL_ROOT / "scanner" / "declaration_lint.py").read_text(encoding="utf-8")
+    ok("re.compile" not in src, "I1 module must not compile new regular expressions")
+    ok("\nimport re" not in src, "I1 module must not import re")
+
+
 if __name__ == "__main__":
     sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))

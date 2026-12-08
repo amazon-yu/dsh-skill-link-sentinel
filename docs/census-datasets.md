@@ -21,7 +21,7 @@ python skills/dsh-skill-link-sentinel/scripts/export_census.py \
 
 - 「缺」= manifest 声明但目录里没有可用结果（仓已删除、克隆失败、只跑了 tree 视图等）。
 - 「undeclared-egress」取自 `egress_verdict` 维度，与 overall `verdict` 不同维度；
-  README headline 的 9/148 用的是这一列。
+  README 的静态候选 **9/148** 用的是这一列；复核后对外口径是「需补披露 1/148、坐实未披露 0」（见 README 九仓复核表）。
 - A2 的 `mzhz666/dsh-plugin-lingxi` 与 A 批重名（不同运行各留一份结果），
   两个数据集各自计数，不做跨集去重。
 - R4/A 批次是扩样样本，**不与 R1 合并报数**；要合并必须先重算分母并在文中同时给出

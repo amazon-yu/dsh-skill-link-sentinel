@@ -38,7 +38,8 @@ bugfix 属于**契约内修正**（实现写错了，约定没变），**不计�
 **数据集口径**（R8 裁定要求）：`survey-r1/results/` 混存多轮批次，直接对目录导出会得到
 492 之类的混跑数——已实测并列在 [census-datasets.md](census-datasets.md) 作反面示例。
 发布一律带 `--manifest`：R1 149 声明/148 解析、R4 338/290、A 62/55、A2 17/11，
-各集数字互不合并；README headline 的 9/148 是 R1 分母。
+各集数字互不合并；README 的静态候选 9/148 是 R1 分母，复核后对外口径为
+「需补披露 1/148（0.7%）、坐实未披露 0、静态命中精确率 1/9」（README 九仓复核表）。
 
 规范化内容：声明 `export_census.py` 为唯一发布口径（一份 JSON + 一张表），并在 README
 写明 `survey.py` 的 `summary.json/summary.md` 是单次运行诊断、会被覆盖、不得引用。
