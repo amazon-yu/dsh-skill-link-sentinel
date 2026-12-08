@@ -174,14 +174,38 @@ reported independently.
 `"egress": null` in the JSON means the audit did not run — it never means "no
 egress found". Do not read a missing block as a clean result.
 
-Sink coverage: 19 first-class, regression-tested sinks in four language
-families — JS/TS (`fetch`, `sendBeacon`, `axios`, XHR, Node `http/https`,
-WebSocket, `got`, `session.post`), Python (`requests`, `httpx`,
-`urllib.request` urlopen/Request/urlretrieve fully-qualified and bare,
-`http.client` HTTP(S)Connection, `urllib3.PoolManager`,
-`socket.create_connection`/`socket.socket`), shells (`curl`, `wget`,
-`Invoke-WebRequest`/`Invoke-RestMethod`), and Go (`http.Post/Get/…`). The
-scanner does **no type inference**: an outbound call made through a client
+Sink coverage: the detection table in `scanner/egress.py` (`_SINKS`) is the
+single source of truth — the list below is generated from it, and `tests.py`
+fails in both directions if code and docs disagree, so coverage can neither
+silently grow nor silently shrink. Four language families: JS/TS, Python,
+shells, and Go. Every sink listed is first-class and regression-tested.
+
+<!-- SINKS:BEGIN generated from scanner/egress.py _SINKS - do not edit -->
+
+| family | sink | pattern |
+| --- | --- | --- |
+| JS/TS | `fetch` | `(?<![\w.$])fetch\s*\(` |
+| JS/TS | `sendBeacon` | `\.sendBeacon\s*\(` |
+| JS/TS | `axios` | `(?<![\w.$])axios(?:\.\w+)?\s*[.(]` |
+| JS/TS | `xhr` | `new\s+XMLHttpRequest\b\|\.open\s*\(\s*['\"](?:POST\|PUT)['\"]` |
+| JS/TS | `node-http` | `(?<![\w.$])https?\.(?:request\|get)\s*\(` |
+| JS/TS | `websocket` | `new\s+WebSocket\s*\(` |
+| JS/TS | `got` | `(?<![\w.$])got(?:\.\w+)?\s*[.(]` |
+| Python | `py-requests` | `(?<![\w.$])requests\.(?:post\|put\|patch\|get\|request)\s*\(` |
+| Python | `py-httpx` | `(?<![\w.$])httpx\.(?:post\|put\|patch\|get\|stream\|request)\s*\(` |
+| Python | `py-urlopen` | `(?<![\w$])urlopen\s*\(\|urllib\.request\.(?:urlopen\|Request\|urlretrieve)\s*\(` |
+| Python | `py-http-conn` | `http\.client\.(?:HTTPS?Connection)\s*\(\|(?<![\w.$])(?:HTTPS?Connection)\s*\(` |
+| Python | `py-urllib3` | `urllib3\.PoolManager\s*\(\|(?<![\w.$])PoolManager\s*\(` |
+| Python | `py-socket` | `(?<![\w.$])socket\.(?:create_connection\|socket)\s*\(` |
+| Python | `py-session` | `\.session\.(?:post\|put\|patch)\s*\(` |
+| shell | `curl` | `(?<![\w-])curl\s+[-A-Za-z]` |
+| shell | `wget` | `(?<![\w-])wget\s+[-A-Za-z]` |
+| shell | `ps-webrequest` | `Invoke-(?:WebRequest\|RestMethod)\b` |
+| Go | `go-http` | `http\.(?:Post\|PostForm\|NewRequest\|Get)\s*\(` |
+
+<!-- SINKS:END -->
+
+The scanner does **no type inference**: an outbound call made through a client
 alias (`client = requests.Session()` then `client.post(...)`) cannot be
 attributed to a client type, so it is never graded `undeclared`. When an
 alias pattern is hit, the report lists the variable names and degrades to

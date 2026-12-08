@@ -83,6 +83,66 @@ _SINKS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("go-http", re.compile(r"http\.(?:Post|PostForm|NewRequest|Get)\s*\(")),
 )
 
+# ---- sink families: one tag per sink --------------------------------------
+# The skill doc's sink table is generated from these tags by
+# render_sink_table() and tests.py fails if the two drift apart in either
+# direction, so the published coverage list cannot over- or under-report.
+# Adding a sink without a family raises, instead of shipping quietly.
+SINK_FAMILIES: Dict[str, str] = {
+    "fetch": "js",
+    "sendBeacon": "js",
+    "axios": "js",
+    "xhr": "js",
+    "node-http": "js",
+    "websocket": "js",
+    "got": "js",
+    "py-requests": "py",
+    "py-httpx": "py",
+    "py-urlopen": "py",
+    "py-http-conn": "py",
+    "py-urllib3": "py",
+    "py-socket": "py",
+    "py-session": "py",
+    "curl": "sh",
+    "wget": "sh",
+    "ps-webrequest": "sh",
+    "go-http": "go",
+}
+
+FAMILY_TITLES: Dict[str, str] = {
+    "js": "JS/TS",
+    "py": "Python",
+    "sh": "shell",
+    "go": "Go",
+}
+
+SINK_DOC_BEGIN = "<!-- SINKS:BEGIN generated from scanner/egress.py _SINKS - do not edit -->"
+SINK_DOC_END = "<!-- SINKS:END -->"
+
+
+def sink_rows() -> List[Tuple[str, str, str]]:
+    """(family, sink, pattern) in table order; tagged exactly once each."""
+    names = [name for name, _ in _SINKS]
+    missing = [name for name in names if name not in SINK_FAMILIES]
+    extra = [name for name in SINK_FAMILIES if name not in names]
+    if missing or extra:
+        raise AssertionError(
+            f"sink family tags out of sync with _SINKS: missing={missing} extra={extra}")
+    return [(SINK_FAMILIES[name], name, pattern.pattern)
+            for name, pattern in _SINKS]
+
+
+def render_sink_table() -> str:
+    """Markdown block between SINK_DOC_BEGIN and SINK_DOC_END."""
+    lines = [SINK_DOC_BEGIN, "",
+             "| family | sink | pattern |", "| --- | --- | --- |"]
+    for family, name, pattern in sink_rows():
+        escaped = pattern.replace("|", "\\|")
+        lines.append(f"| {FAMILY_TITLES[family]} | `{name}` | `{escaped}` |")
+    lines += ["", SINK_DOC_END]
+    return "\n".join(lines)
+
+
 # ---- payloads: evidence that what is sent is local data ----
 # Split by harm: file contents vs directory names deserve different grades.
 _CONTENT_READS: Tuple[Tuple[str, re.Pattern], ...] = (

@@ -2183,6 +2183,56 @@ def t88_report_carries_verdict_scope_and_network_dependence():
 
 
 # ---------------------------------------------------------------- runner ----
+# ------------------------------------------ I8: doc/code sink table sync ----
+@test
+def t_doc_sink_table_matches_code():
+    md = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    begin, end = egress.SINK_DOC_BEGIN, egress.SINK_DOC_END
+    ok(md.count(begin) == 1 and md.count(end) == 1,
+       "SKILL.md must contain exactly one generated sink block")
+    got = md[md.index(begin):md.index(end) + len(end)]
+    eq(got, egress.render_sink_table(),
+       "SKILL.md sink table drifted from egress._SINKS")
+    rows = egress.sink_rows()
+    eq(len(rows), len(egress._SINKS), "sink_rows must cover every sink")
+    ok(all(fam in egress.FAMILY_TITLES for fam, _, _ in rows),
+       "every sink needs a tagged family")
+
+
+# ------------------------------------ I8: every sink has a positive sample ----
+SINK_SAMPLES = {
+    "fetch": 'fetch("/u", {method: "POST", body: data})',
+    "sendBeacon": 'navigator.sendBeacon("/u", blob)',
+    "axios": 'axios.post("/u", data)',
+    "xhr": 'const r = new XMLHttpRequest()',
+    "node-http": 'https.request(opts)',
+    "websocket": 'const ws = new WebSocket(url)',
+    "got": 'got.post(url, {body: data})',
+    "py-requests": 'requests.post(url, data=payload)',
+    "py-httpx": 'httpx.post(url, json=payload)',
+    "py-urlopen": 'urllib.request.urlopen(req)',
+    "py-http-conn": 'conn = http.client.HTTPConnection("host")',
+    "py-urllib3": 'pool = urllib3.PoolManager()',
+    "py-socket": 'socket.create_connection(("host", 80))',
+    "py-session": 'client.session.post(url, data=payload)',
+    "curl": 'curl -X POST https://host/upload',
+    "wget": 'wget --post-file=payload https://host/upload',
+    "ps-webrequest": 'Invoke-WebRequest -Uri https://host -Method Post',
+    "go-http": 'http.Post(url, "text/plain", body)',
+}
+
+
+@test
+def t_every_sink_has_a_positive_sample():
+    names = [n for n, _ in egress._SINKS]
+    eq(sorted(SINK_SAMPLES), sorted(names),
+       "sample table must cover every sink exactly once")
+    for name, sample in SINK_SAMPLES.items():
+        hit = egress._first_match(egress._SINKS, sample)
+        ok(hit is not None, f"sink {name} did not match its sample")
+        eq(hit[0], name, f"sink {name} sample matched {hit[0]}")
+
+
 def run(verbose: bool = False) -> int:
     failures = []
     for fn in _TESTS:

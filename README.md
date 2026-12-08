@@ -196,6 +196,8 @@ python skills/dsh-skill-link-sentinel/scripts/run.py [root]
 
 链接审计回答「我点一下谁拿钱」，外发审计回答另一个问题：「它会不会读我的文件发出去——以及它有没有告诉你」。后者才是仓库能通过所有链接检查却依然隐蔽的原因——载荷不是一个链接，是一个 `fetch()`。注意这里的标尺是**披露**：代码连的 host 在 README/SKILL.md 里点过名就算已声明，一个字不提就是未声明。它不是恶意代码检测——那请交给 SkillSpector 等安全扫描器（见「与技能安全扫描器的分工」），本工具核验的是仓库言行是否一致。
 
+**检测口径以代码 SINK 表为唯一事实源**，文档清单由代码自动派生并经 CI 双向校验；正文列主干族，完整表自动生成 —— 文档与代码互不多报、漏报。
+
 **纯静态**：只读代码树，不执行、不联网，只往 JSON 报告里加一个 `egress` 块，不影响上面的链接发现。
 
 | 信号 | 等级 | 含义 |
@@ -369,7 +371,22 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
 - **只扫 Markdown**：`SKILL.md` 及其引用的 `.md`；不解析 PDF、HTML、二进制附件。
 - **目录遍历上限 2 万个候选文件**：超过即停走并把它记进 `metrics.deterministic.files_skipped_cap`——报告会承认「没扫完」，不会假装干净。
 
-外发审计**能扫到的调用形态**（每个都有回归 fixture 锁住）：`requests.*` 直调、`httpx.*` 直调、`urllib.request`（`urlopen`/`Request`/`urlretrieve`，全限定与 from-import 裸名两种）、`http.client.HTTP(S)Connection`（含裸名）、`urllib3.PoolManager`（含裸名）、`socket.create_connection`、`subprocess` 里的 `curl`/`wget`/PowerShell `Invoke-WebRequest`、JavaScript 的 `fetch`/`XMLHttpRequest`；client 别名（`client = requests.Session()` 等）通过 `alias_present`/`static_limitations_hit` 与 `unknown-incomplete` 降级显式暴露。**扫不到的**（不做类型推断，以下形态不留静默——要么有别的证据路径，要么如实降级）：`getattr` 动态取属性、`__import__`、字符串拼接出的 host、base64/hex 编码的地址、`exec`/`eval` 动态执行、原生二进制、子进程执行的脚本内容。这些是类型推断与数据流分析的领地，本工具的边界是：**宁可退 3 承认没看懂，绝不退 0 假装看过**。
+外发审计**能扫到的调用形态**由代码里的 `_SINKS` 表定义，那是唯一事实源；`SKILL.md` 的完整清单由该表自动生成，`tests.py` 双向校验，文档与代码互不多报、漏报（每族 ≥1 个回归 fixture 锁住）：JS/TS 的 `fetch`/XHR/`axios`/`got`/Node `http(s)`/`WebSocket`，Python 的 `requests`/`httpx`/`urllib.request`（全限定与裸名）/`http.client`/`urllib3.PoolManager`/`socket`/`session.*`，shell 的 `curl`/`wget`/`Invoke-WebRequest`，以及 Go 的 `http.Post/Get/…`；client 别名（`client = requests.Session()` 等）通过 `alias_present`/`static_limitations_hit` 与 `unknown-incomplete` 降级显式暴露。**扫不到的**（不做类型推断，以下形态不留静默——要么有别的证据路径，要么如实降级）：`getattr` 动态取属性、`__import__`、字符串拼接出的 host、base64/hex 编码的地址、`exec`/`eval` 动态执行、原生二进制、子进程执行的脚本内容。这些是类型推断与数据流分析的领地，本工具的边界是：**宁可退 3 承认没看懂，绝不退 0 假装看过**。
+
+## 性能与删减（实测口径）
+
+性能数字各带基准、不叠加，未实测过的组合不报组合倍率。
+
+- **端到端 3.03×**：61 仓普查 9.02s → 2.98s。来源是路径解析热点（每个引用都 `Path.resolve()`，在 Windows 上触发双重 `_getfinalpathname`）改成根/父目录缓存 + 非链接叶子直接 join，系统调用减少 82%。同一批 61 仓的 JSON 输出**逐字节完全相同**——这是「快」能成立的前提。
+- **并行 1.42×**：`--jobs 4` 实测，并行效率约 35%。4 核只换到 1.42×，说明瓶颈不在并行度，继续加 `--jobs` 收益递减。
+- **「快 100 倍」是需求指令，不是测量结果**：单机 Python 上 100× 没有物理基础，本工具不以此作卖点；唯一记录它的地方就是这句诚实说明——被要求 100×，实测上限 3.03×。对外只卖「可复核」：每条结论附复跑命令，漏报比误报更值得修。
+
+删减目标（业务代码减半，4,981 → 2,228 行）在当前功能集下**不可达**，证明是算术题而不是态度题：
+
+- 达标须删 2,753 行；死代码已删尽（0 行），完全重复仅 2 行。
+- 非纯逻辑（I/O、CLI、渲染、数据）总共 1,468 行，全部删掉仍剩 3,513 行纯逻辑。
+- 3,513 − 2,228 = 1,285 行缺口只能来自纯逻辑——检测引擎、不变量、属性测试，而这正是「不破坏功能」禁止碰的部分。
+- 目标与约束互斥；要真达标必须改需求（砍功能），那是需求变更，不是「删半」。凡自称「不破坏功能」的压缩，必须附逐字节等价证据。
 
 ## Roadmap
 
@@ -395,7 +412,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 113 个用例，从仓库根运行
+python tests.py          # 119 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、五态披露判定（explicit 配对 / mention 上溯 / 否定降级 / 裸域陷阱 / PSL 断桥）、端到端全流程。
