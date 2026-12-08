@@ -2478,5 +2478,65 @@ def tzz02_no_test_registered_after_main():
        "AST @test count must equal runtime registry (no test defined after __main__)")
 
 
+@test
+def tzz03_invariant_checks_positive_and_negative():
+    """I4/I5/I11/I12 runtime self-checks: accept valid data, reject violations."""
+    from scanner.invariant_check import (
+        InvariantViolation, check_dual_audit_join, check_exit_code,
+        check_exemptions, check_summary_accounting,
+    )
+
+    def must_violate(code, fn):
+        try:
+            fn()
+        except InvariantViolation as e:
+            eq(e.code, code)
+        else:
+            ok(False, f"expected InvariantViolation[{code}]")
+
+    # I4: count == detail rows, sha binds them; truncation is the one exception.
+    details = [{"file": "a", "line": 1}]
+    canon = json.dumps(details, ensure_ascii=False, indent=2, sort_keys=True)
+    sha = __import__("hashlib").sha256(canon.encode("utf-8")).hexdigest()
+    check_exemptions(excluded_exempt=1, exempt_details=details, exemptions_sha=sha)
+    check_exemptions(excluded_exempt=250, exempt_details=details,
+                     exemptions_sha=sha, exempt_truncated=True)
+    must_violate("I4", lambda: check_exemptions(
+        excluded_exempt=2, exempt_details=details, exemptions_sha=sha))
+    must_violate("I4", lambda: check_exemptions(
+        excluded_exempt=1, exempt_details=details, exemptions_sha="deadbeef"))
+
+    # I5: the four-code contract, checked against a second implementation.
+    check_exit_code(actual=0, dispositions=[])
+    check_exit_code(actual=1, dispositions=["note"])
+    check_exit_code(actual=2, dispositions=["warn"])
+    check_exit_code(actual=3, dispositions=["block"], scan_error=True)
+    check_exit_code(actual=3, dispositions=[], egress_verdict="unknown-incomplete")
+    must_violate("I5", lambda: check_exit_code(actual=0, dispositions=["warn"]))
+    must_violate("I5", lambda: check_exit_code(
+        actual=0, dispositions=[], provisional=True, egress_verdict="undeclared-egress"))
+
+    # I11: join is correct/idempotent/monotone/non-hiding.
+    check_dual_audit_join(link_verdict="clean", egress_verdict=None,
+                          overall_verdict="clean")
+    check_dual_audit_join(link_verdict="monetised", egress_verdict="undeclared-egress",
+                          overall_verdict="egress")
+    check_dual_audit_join(link_verdict="unresolved", egress_verdict="undeclared-egress",
+                          overall_verdict="unresolved")
+    must_violate("I11", lambda: check_dual_audit_join(
+        link_verdict="clean", egress_verdict="undeclared-egress",
+        overall_verdict="clean"))
+
+    # I12: total = scanned + failed + skipped; rate_limited is a separate axis.
+    check_summary_accounting(repos_total=10, repos_scanned=7, repos_failed=3,
+                             verdict_distribution={"clean": 5, "notes": 2},
+                             monetised_share="1/7")
+    must_violate("I12", lambda: check_summary_accounting(
+        repos_total=10, repos_scanned=7, repos_failed=2))
+    must_violate("I12", lambda: check_summary_accounting(
+        repos_total=10, repos_scanned=7, repos_failed=3,
+        verdict_distribution={"clean": 4}))
+
+
 if __name__ == "__main__":
     sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))

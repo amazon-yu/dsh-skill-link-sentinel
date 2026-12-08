@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from .egress import EgressResult, egress_findings_to_dict, severity_for
+from .invariant_check import check_dual_audit_join, check_exemptions, check_exit_code
 from .rules import sort_findings
 from .models import Disposition, Finding, Grade, Metrics
 
@@ -240,6 +241,22 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         canon = json.dumps(details, ensure_ascii=False, indent=2, sort_keys=True)
         report["exemptions_sha"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
         Path(out).with_name("exemptions.json").write_text(canon + "\n", encoding="utf-8")
+        # I4 (runtime self-check): the report's count and the detail file must
+        # tell the same story, and the sha must bind them together.
+        check_exemptions(
+            excluded_exempt=int(getattr(det, "excluded_exempt", 0)),
+            exempt_details=details,
+            exemptions_sha=report["exemptions_sha"],
+            exempt_truncated=bool(getattr(det, "exempt_truncated", False)),
+        )
+    # I11 (runtime self-check): the joined verdict must be the monotone,
+    # idempotent, non-hiding join of the link and egress audits. Use the exact
+    # pre-join values here rather than inverting the emitted report.
+    check_dual_audit_join(
+        link_verdict=verdict_of(ordered, metrics, fail_on=fail_on),
+        egress_verdict=egress.verdict if egress else None,
+        overall_verdict=str(report["verdict"]),
+    )
     return report
 
 
@@ -344,4 +361,14 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
         promotion = _EGRESS_PROMOTION.get(egress.verdict)
         if promotion is not None:
             worst = promotion[1]
+    # I5 (runtime self-check): a second, independent contract computation must
+    # agree with the table-driven result above. Keeping the check here (rather
+    # than at the call site) means every exit_code_for caller is covered.
+    check_exit_code(
+        actual=worst,
+        dispositions=[f.disposition.value for f in findings],
+        fail_on=fail_on,
+        scan_error=scan_error,
+        egress_verdict=egress.verdict if egress else None,
+    )
     return worst

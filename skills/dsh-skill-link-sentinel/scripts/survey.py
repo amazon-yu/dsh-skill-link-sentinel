@@ -216,7 +216,7 @@ def aggregate(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         for f in r["report"].get("findings", []):
             if f["disposition"] in MONETISED_DISPOSITIONS and f.get("host"):
                 hosts[f["host"]] += 1
-    return {
+    summary = {
         "repos_total": len(results),
         "repos_scanned": len(scanned),
         "repos_failed": len(failed),
@@ -230,6 +230,19 @@ def aggregate(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         "monetised_in_skill_md_names": in_skill_md,
         "top_hosts": [{"host": h, "count": c} for h, c in hosts.most_common(TOP_HOSTS_LIMIT)],
     }
+    # I12 (runtime self-check): total = scanned + failed + skipped, disjoint;
+    # the verdict distribution and monetised share both use scanned as denominator.
+    from scanner.invariant_check import check_summary_accounting
+    check_summary_accounting(
+        repos_total=summary["repos_total"],
+        repos_scanned=summary["repos_scanned"],
+        repos_failed=summary["repos_failed"],
+        skipped=summary.get("skipped", 0),
+        rate_limited=summary.get("rate_limited", 0),
+        verdict_distribution=summary["verdict_distribution"],
+        monetised_share=summary["monetised_share"],
+    )
+    return summary
 
 
 def write_summary_md(summary: Dict[str, Any], out_dir: Path) -> None:
