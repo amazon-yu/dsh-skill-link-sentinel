@@ -22,6 +22,22 @@ EXIT_SCAN_ERROR = 3
 
 _ORDERED_GRADES = (Grade.A, Grade.B, Grade.C)
 
+# One table drives all three policy chains (verdict word, exit code, gate
+# lookup). `fail_on` names a rank floor; anything at or above it trips the
+# gate. Ranks are total over Disposition, so `rank_of[disp] >= rank_of[gate]`
+# is the single comparison the three consumers share.
+_GATE_RANK = {"low": 1, "warn": 2, "block": 3}          # Disposition rank floor by --fail-on
+_GATE_DISPO = {"low": Disposition.NOTE, "warn": Disposition.WARN, "block": Disposition.BLOCK}
+_DISP_RANK = {Disposition.SUPPRESS: 0, Disposition.NOTE: 1, Disposition.WARN: 2, Disposition.BLOCK: 3}
+
+# Egress verdicts that must outrank a passing link verdict, and the word /
+# exit code each one promotes to. `error` and `unresolved` are statements
+# about the scan itself, so they are handled before this table ever runs.
+_EGRESS_PROMOTION = {
+    "undeclared-egress": ("egress", EXIT_FINDINGS),
+    "unknown-incomplete": ("unresolved", EXIT_SCAN_ERROR),
+}
+
 
 def findings_by_grade(findings: Iterable[Finding]) -> Dict[str, int]:
     counts = {"A": 0, "B": 0, "C": 0}
@@ -83,29 +99,15 @@ def overall_verdict(link_verdict: str, egress_verdict: Optional[str] = None) -> 
     """Fold the egress answer into the link answer without hiding either.
 
     Two audits report on two different questions, so there is no honest way to
-    average them. The rule is a precedence one: `error` and `unresolved` are
-    statements about the *scan* (something was not inspected), so they outrank
-    any finding. An undeclared egress destination outranks a monetised link
-    because content leaving the machine is the larger claim. A *declared*
-    egress changes nothing here — the repository already told the reader where
-    the data goes, and the `egress` block still carries the detail.
-
-    `unknown-incomplete` joins the scan-level family: an audit that could not
-    finish (unreadable files, unreadable root, findings that carry no host at
-    all) is also a statement that something was not inspected, so it promotes
-    the top level to `unresolved` rather than leaving a clean/monetised claim
-    standing on a partially-read tree. The `egress` block keeps the precise
-    state; the top-level verdict only has to refuse to say "clean".
-
-    When no egress audit ran, the link verdict is returned untouched, which is
-    what keeps reports from earlier versions byte-identical.
+    average them. `error` and `unresolved` are statements about the *scan*
+    (something was not inspected), so they outrank any finding. A *declared*
+    egress changes nothing — the repository already told the reader where the
+    data goes, and the `egress` block still carries the detail. When no egress
+    audit ran, the link verdict is returned untouched, which is what keeps
+    reports from earlier versions byte-identical.
     """
-    if egress_verdict == "undeclared-egress":
-        if link_verdict not in ("error", "unresolved"):
-            return "egress"
-    elif egress_verdict == "unknown-incomplete":
-        if link_verdict not in ("error", "unresolved"):
-            return "unresolved"
+    if link_verdict not in ("error", "unresolved") and egress_verdict in _EGRESS_PROMOTION:
+        return _EGRESS_PROMOTION[egress_verdict][0]
     return link_verdict
 
 
@@ -121,10 +123,8 @@ def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "war
         return "error"
     if metrics.network.offline_unresolved_candidates > 0:
         return "unresolved"
-    gate = {"low": Disposition.NOTE, "warn": Disposition.WARN, "block": Disposition.BLOCK}.get(
-        fail_on, Disposition.WARN)
-    rank = {Disposition.SUPPRESS: 0, Disposition.NOTE: 1, Disposition.WARN: 2, Disposition.BLOCK: 3}
-    if any(rank[f.disposition] >= rank[gate] for f in findings):
+    gate_rank = _GATE_RANK.get(fail_on, _GATE_RANK["warn"])
+    if any(_DISP_RANK[f.disposition] >= gate_rank for f in findings):
         return "monetised"
     if findings:
         return "notes"
@@ -327,24 +327,21 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
                   egress: Optional[EgressResult] = None) -> int:
     if scan_error:
         return EXIT_SCAN_ERROR
-    threshold = {"low": Disposition.NOTE, "warn": Disposition.WARN, "block": Disposition.BLOCK}
-    gate = threshold.get(fail_on, Disposition.WARN)
-    rank = {Disposition.SUPPRESS: 0, Disposition.NOTE: 1, Disposition.WARN: 2, Disposition.BLOCK: 3}
+    gate_rank = _GATE_RANK.get(fail_on, _GATE_RANK["warn"])
     # Findings below the gate still exit 1 rather than 0: the report contains
     # something the reader may want to look at, and a zero would say otherwise.
     worst = EXIT_FINDINGS if findings else EXIT_OK
     for f in findings:
-        if rank[f.disposition] >= rank[gate]:
-            worst = EXIT_BLOCK if rank[f.disposition] >= rank[Disposition.WARN] else EXIT_FINDINGS
+        if _DISP_RANK[f.disposition] >= gate_rank:
+            worst = EXIT_BLOCK if _DISP_RANK[f.disposition] >= _DISP_RANK[Disposition.WARN] else EXIT_FINDINGS
             break
     if egress is not None and worst < EXIT_SCAN_ERROR:
         # The link audit found nothing worth failing on, but the egress audit
-        # still owes the reader an answer. unknown-incomplete (exit 3) and
-        # undeclared-egress (exit 1) refuse a clean exit; a declared verdict
-        # means the code matched what the docs disclose, so the exit carries
-        # no penalty — the ::warning:: log line handles the residual doubt.
-        if egress.verdict == "unknown-incomplete":
-            worst = EXIT_SCAN_ERROR
-        elif egress.verdict == "undeclared-egress":
-            worst = EXIT_FINDINGS
+        # still owes the reader an answer. The promotion table refuses a clean
+        # exit for both states; a declared verdict means the code matched what
+        # the docs disclose, so the exit carries no penalty — the ::warning::
+        # log line handles the residual doubt.
+        promotion = _EGRESS_PROMOTION.get(egress.verdict)
+        if promotion is not None:
+            worst = promotion[1]
     return worst

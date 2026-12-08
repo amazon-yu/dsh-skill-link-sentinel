@@ -65,10 +65,6 @@ def _context(params: Sequence[Param]) -> Tuple[Param, ...]:
     return tuple(p for p in params if p.param_class is ParamClass.CONTEXT)
 
 
-def _has_value_evidence(params: Sequence[Param]) -> bool:
-    return any(p.strength is EvidenceStrength.VALUE for p in params)
-
-
 def _context_upgrades(signal: LinkSignal, ctx: Sequence[Param]) -> Tuple[Param, ...]:
     """Context params that earned a promotion: value hit, or co-presence."""
     strong_hit = bool(_strong(signal.params))
