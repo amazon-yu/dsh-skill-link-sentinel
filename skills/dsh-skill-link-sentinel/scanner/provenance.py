@@ -43,10 +43,59 @@ def _read_text(path: Path) -> str:
     return ""
 
 
+_RESOLVED_ROOTS: Dict[str, Path] = {}
+_RESOLVED_DIRS: Dict[str, str] = {}
+
+
+def _resolved_root(root: Path) -> Path:
+    """Resolve the scan root once per process.
+
+    ``Path.resolve()`` on Windows walks every path component through
+    ``nt._getfinalpathname``; ``_norm`` resolved the same root for every
+    reference, which was 88% of a small scan's wall time (cProfile).
+    The root cannot change mid-scan, so the resolved form is cached.
+    """
+    key = str(root)
+    hit = _RESOLVED_ROOTS.get(key)
+    if hit is None:
+        hit = root.resolve()
+        _RESOLVED_ROOTS[key] = hit
+    return hit
+
+
+def _is_junction(path: str) -> bool:
+    """True for Windows directory junctions (3.12+ exposes isjunction)."""
+    probe = getattr(os.path, "isjunction", None)
+    return bool(probe and probe(path))
+
+
+def _resolve_leaf(p: Path) -> Path:
+    """Resolve ``p`` without walking every component again.
+
+    The parent chain is resolved once and cached; only the final component
+    needs a link check. For a non-link leaf this is exactly
+    ``p.resolve()``, because a canonical parent joined with a plain name is
+    already canonical. A link leaf falls back to a full ``realpath``.
+    Odd leaves ("", ".", "..") also take the exact path.
+    """
+    name = p.name
+    if not name or name in (".", ".."):
+        return p.resolve()
+    parent = str(p.parent)
+    rparent = _RESOLVED_DIRS.get(parent)
+    if rparent is None:
+        rparent = str(p.parent.resolve())
+        _RESOLVED_DIRS[parent] = rparent
+    joined = os.path.join(rparent, name)
+    if os.path.islink(joined) or _is_junction(joined):
+        return Path(os.path.realpath(joined))
+    return Path(joined)
+
+
 def _norm(root: Path, rel: str) -> str:
-    p = (root / rel).resolve()
+    p = _resolve_leaf(root / rel)
     try:
-        return p.relative_to(root.resolve()).as_posix()
+        return p.relative_to(_resolved_root(root)).as_posix()
     except ValueError:
         return ""
 
@@ -131,7 +180,7 @@ def build_skill_index(skill_root: Path) -> Dict[str, Tuple[str, ...]]:
                 continue
             if target.endswith("/"):
                 continue
-            cand = _norm(root, str((path.parent / target).resolve()))
+            cand = _norm(root, str(path.parent / target))
             if not cand:
                 cand = _norm(root, target)
             if cand and cand != rel and (root / cand).is_file():
@@ -150,7 +199,7 @@ def _adoption_of(root: Path, parent_rel: str, child_rel: str) -> bool:
         target = ref.split("#", 1)[0].strip()
         if not target:
             continue
-        cand = _norm(root, str((parent.parent / target).resolve()))
+        cand = _norm(root, str(parent.parent / target))
         if not cand:
             cand = _norm(root, target)
         if cand == child_rel:
