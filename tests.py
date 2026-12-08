@@ -2408,10 +2408,6 @@ def t91_network_alias_provisional_flag_and_snapshot_shell():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-if __name__ == "__main__":
-    sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))
-
-
 # ------------------------------------------------- survey keep-clones fix ----
 # R5 verdict precondition: the sweep's tail used to rmtree(workdir) without
 # looking at --keep-clones, silently deleting every clone tree the flag had
@@ -2441,7 +2437,10 @@ def tzz01_survey_keeps_clones_when_flagged():
                                    "egress": {"verdict": "not-audited"}}}),
             encoding="utf-8")
         manifest = here / "m.json"
-        manifest.write_text(json.dumps({"repos": []}), encoding="utf-8")
+        # load_manifest rejects an empty array outright; a minimal local entry
+        # keeps the survey runnable without any network access.
+        manifest.write_text(json.dumps({"repos": [
+            {"path": str(clones / "repo-a"), "name": "repo-a"}]}), encoding="utf-8")
 
         # --keep-clones: the clone tree must survive the run
         rc = mod.main(["--manifest", str(manifest), "--out", str(out),
@@ -2457,3 +2456,27 @@ def tzz01_survey_keeps_clones_when_flagged():
            "default (no flag) must still remove out/clones after the run")
     finally:
         shutil.rmtree(here, ignore_errors=True)
+
+
+@test
+def tzz02_no_test_registered_after_main():
+    """I13 guard: every @test must register before the runner fires.
+
+    A test defined after `if __name__ == "__main__"` is silently skipped in
+    script mode (sys.exit(run()) fires first), which is exactly how tzz01
+    escaped the 113/113 count for months. Compare the AST's @test count with
+    the runtime registry; a mismatch means a test was defined too late to run.
+    """
+    import ast
+    tree = ast.parse((HERE / "tests.py").read_text(encoding="utf-8"))
+    ast_tests = [
+        n.name for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and any(isinstance(d, ast.Name) and d.id == "test" for d in n.decorator_list)
+    ]
+    eq(len(ast_tests), len(_TESTS),
+       "AST @test count must equal runtime registry (no test defined after __main__)")
+
+
+if __name__ == "__main__":
+    sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))
