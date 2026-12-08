@@ -243,6 +243,56 @@ def write_summary_md(summary: Dict[str, Any], out_dir: Path) -> None:
     (out_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _resolve_head(entry: Dict[str, Any], ref: str) -> Optional[str]:
+    """Lightweight ref -> commit SHA via `git ls-remote` (no tree download).
+
+    Returns None when the ref cannot be resolved (network down, unknown ref);
+    callers then fall back to a plain clone+audit.
+    """
+    url = str(entry.get("url") or "")
+    if not url:
+        return None
+    ref = ref or "HEAD"
+    try:
+        proc = _git(["ls-remote", url, ref])
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in (proc.stdout or "").splitlines():
+        sha, _, resolved = line.partition("\t")
+        resolved = resolved.strip()
+        # exact branch/HEAD match, or a refs/tags/<ref>^{} peeled tag line
+        if resolved == ref or (ref != "HEAD" and resolved == f"refs/tags/{ref}^{{}}"):
+            return sha.strip() or None
+    return None
+
+
+def _audit_one(entry: Dict[str, Any], index: int, total: int, workdir: Path,
+               manifest_dir: Path, *, keep_clones: bool) -> Dict[str, Any]:
+    """Obtain + audit one repo, self-contained (thread-safe: no shared state)."""
+    name = entry_name(entry, index)
+    started = time.monotonic()
+    root, meta = obtain(entry, workdir, name, manifest_dir)
+    if root is None:
+        print(f"[survey] {index + 1}/{total} {name}: FAILED"
+              f" ({meta.get('error', '?')})", file=sys.stderr)
+        return {"meta": meta, "error": meta.get("error", "unavailable")}
+    try:
+        report = audit_repo(root)
+    except Exception as exc:  # one broken repo must not sink the census
+        print(f"[survey] {index + 1}/{total} {name}: ERROR ({exc!r})", file=sys.stderr)
+        return {"meta": meta, "error": f"audit raised: {exc!r}"}
+    else:
+        meta["duration_s"] = round(time.monotonic() - started, 2)
+        print(f"[survey] {index + 1}/{total} {name}: {report['verdict']}"
+              f" ({meta['duration_s']}s)", file=sys.stderr)
+        return {"meta": meta, "report": report}
+    finally:
+        if not keep_clones and meta.get("mode") == "clone":
+            shutil.rmtree(workdir / meta["name"], ignore_errors=True)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     if sys.version_info < MIN_PYTHON:
         sys.stderr.write("survey needs Python %d.%d+ (found %d.%d).\n"
@@ -258,6 +308,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="skip entries whose per-repo result already exists in --out/results")
     parser.add_argument("--keep-clones", action="store_true",
                         help="keep cloned trees for debugging (default: removed per repo)")
+    parser.add_argument("--jobs", type=int, default=1,
+                        help="audit N repos concurrently (default: 1, serial)")
+    parser.add_argument("--cache", action="store_true",
+                        help="reuse per-commit results from --out/cache instead of re-cloning")
     args = parser.parse_args(argv)
 
     _bootstrap()
