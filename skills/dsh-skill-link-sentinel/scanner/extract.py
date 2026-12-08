@@ -31,7 +31,14 @@ _URL_RE = re.compile(r"https?://[^\s<>\"'`\]\)\|]+", re.IGNORECASE)
 # (zero-width space / non-joiner / joiner), U+2060 (word joiner), U+FEFF
 # (BOM used mid-file) and the tag characters U+FE00-FE0F (variation
 # selectors, abused to alter how a URL renders).
-_ZW_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufe00-\ufe0f\ufeff]")
+# Adversarial hygiene (R6/FIX-B2): the invisible strip set must cover every
+# Unicode codepoint that changes how a URL renders or how the parser stitches
+# it — not just the zero-width family. U+202A-202E (bidi embedding/override,
+# 3c3c461 only closed half of this), U+00AD (soft hyphen), U+2060 (word
+# joiner), U+FEFF (BOM mid-file), variation selectors U+FE00-FE0F.
+_ZW_RE = re.compile(
+    r"[\u200b\u200c\u200d\u2060\ufeff\u00ad\u202a-\u202e\ufe00-\ufe0f]"
+)
 
 # `[![alt](img)](href)` must be matched before the plain link form, because the
 # plain form would only see the inner `[alt](img)` pair.

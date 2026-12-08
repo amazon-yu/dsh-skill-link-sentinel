@@ -1134,6 +1134,10 @@ def scan_egress(root: Path, *, skip_self: bool = False,
 
     findings.sort(key=lambda f: (-_grade_rank(f.grade), -_sev_rank(f.severity), f.file, f.line))
 
+    # FIX-B1 (R6): by_kind was built but never attached to the metrics —
+    # report's egress.metrics.findings_by_kind stayed empty forever.
+    det.findings_by_kind = tuple(sorted(by_kind.items()))
+
     code_hosts_raw = sorted({f.host for f in findings if f.host})
     # Matching runs on normalised hosts (lower-case, no scheme, no port, no
     # trailing dot); the finding-level host field keeps the raw substring.
