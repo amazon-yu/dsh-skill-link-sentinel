@@ -26,6 +26,11 @@ jobs:
       - name: Offline test suite
         run: python tests.py
 
+      - name: Property suite (I1-I13 invariants)
+        run: |
+          python -m pip install hypothesis
+          python property_tests/main.py
+
       - name: Smoke scan (self, --summary)
         run: python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --summary
 

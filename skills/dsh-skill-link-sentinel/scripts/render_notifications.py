@@ -110,6 +110,14 @@ def repo_states(log: dict, now: datetime | None = None) -> list[dict]:
     return out
 
 
+def _cell(value) -> str:
+    """Make any remark safe for one table cell: escape pipes, flatten
+    newlines. A retraction reason is free text from the log, so it must not
+    be able to split the row or open a new cell (P-Status-Cell)."""
+    text = " ".join(str(value).replace("|", r"\|").split())
+    return text
+
+
 def render_table(rows: list[dict], window_days: int = 7) -> str:
     lines = [
         START,
@@ -133,7 +141,9 @@ def render_table(rows: list[dict], window_days: int = 7) -> str:
         status = r.get("status", "-")
         if r.get("retract_reason"):
             status = f"{status}（原因：{r['retract_reason']}）"
-        lines.append(f"| {r['repo']} | {r.get('kind', '-')} | {status} | {ev or '-'} "
+        status = _cell(status)
+        lines.append(f"| {_cell(r['repo'])} | {_cell(r.get('kind', '-'))} | {status} "
+                     f"| {_cell(ev or '-')} "
                      f"| {(r.get('notified_at') or '-')[:10]} "
                      f"| {(r.get('window_ends_at') or '-')[:10]} |")
     lines += ["", END]

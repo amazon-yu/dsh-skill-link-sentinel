@@ -19,6 +19,11 @@ classifiers = [
 [project.scripts]
 dsh-skill-link-sentinel = "scanner.main:main"
 
+# Test-only: the property suite (property_tests/) needs hypothesis; the
+# runtime tool itself is stdlib-only.
+[project.optional-dependencies]
+dev = ["hypothesis>=6"]
+
 [tool.setuptools]
 package-dir = { "" = "skills/dsh-skill-link-sentinel" }
 packages = ["scanner"]

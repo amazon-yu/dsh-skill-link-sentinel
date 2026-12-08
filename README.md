@@ -58,6 +58,8 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 
 发布口径只有一个源：`scripts/export_census.py` 从逐仓 results 生成一份 JSON 聚合，`--md` 再从**同一个 dict** 派生人类可读表——两份输出不可能对不上。`survey.py` 的 `summary.json`/`summary.md` 是单次运行的诊断快照，每次跑都会被覆盖，不作为发布数字。
 
+本节的 148 是 R1 首轮 manifest 的分母。`survey-r1/results/` 混存了后续扩样批次，直接对目录跑聚合会得到 492 之类的混跑数——**混跑数不是发布数**。每个数据集的分母与分布（R1 149 声明/148 解析、R4 338/290、A 62/55、A2 17/11）见 [docs/census-datasets.md](docs/census-datasets.md)；导出时必须带 `--manifest` 把统计锁到一个数据集。
+
 - **未披露外发（undeclared-egress）9 仓，占实扫 148 仓的 6.1%**；若只看完成了判定的 71 仓（剔除静态不可判定的 77 仓），同一批为 12.7%——两个分母同框列出，不选大数。9 仓均为静态命中：SKILL.md/README 检查面内零披露（无显式说明、无提及、无否定句），而代码含对外网络请求（host 字面量在源码可见）。**「静态命中」不等于「坐实」**——9 仓已全部人工复核，见下表。
 - clean 60 仓（40.5%）、unresolved 80 仓（54.1%）——「未披露 / 干净 / 不可判定」三个 verdict 永远同框，本文档只引用带分母的完整分布。
 - 80 个 unresolved 中 77 个来自外发审计的 unknown-incomplete：69 仓因结构性 finding 无端点字面量、3 仓因文件读取错误、5 仓两者叠加（重叠计数，1 仓带 client 别名 `alias_present` 标注）。主因是本工具对「端点不写在源码里」的形态不猜——这是工具边界，不是生态异常。
@@ -414,10 +416,16 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 122 个用例，从仓库根运行
+python tests.py                       # 122 个用例，从仓库根运行
+pip install hypothesis                # 属性套件依赖（运行时本身只用标准库）
+python property_tests/main.py         # 21 条属性（19 条原有 + 通知表 2 条）
 ```
 
-覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、五态披露判定（explicit 配对 / mention 上溯 / 否定降级 / 裸域陷阱 / PSL 断桥）、端到端全流程。
+属性套件覆盖 P-Sink / P-Unicode / P-Codeblock / P-Exit / P-Merge，以及通知表的
+`P-Window-Header`（抬头窗口数必须等于日志值）与 `P-Status-Cell`（任意撤回备注不得
+撑破表格单元）。`tests.py` 与 `property_tests/main.py` 都跑在 CI 的三个 OS 矩阵上。
+
+`tests.py` 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、五态披露判定（explicit 配对 / mention 上溯 / 否定降级 / 裸域陷阱 / PSL 断桥）、端到端全流程。
 
 ## 目录结构
 

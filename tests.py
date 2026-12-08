@@ -2258,7 +2258,7 @@ def t77b_notification_window_and_retraction_stay_in_cells():
 
 # ------------------------------------------------- H2: single canonical census ----
 @test
-def t79_census_table_view_matches_aggregate():
+def t92_census_table_view_matches_aggregate():
     """The Markdown table is a pure view of the same aggregate dict: every
     published row appears, and the totals equal the JSON counters."""
     ec = _load_scripts_module("export_census")
@@ -2276,7 +2276,7 @@ def t79_census_table_view_matches_aggregate():
 
 
 @test
-def t80_window_end_agrees_across_both_implementations():
+def t93_window_end_agrees_across_both_implementations():
     """export_census and render_notifications each compute the notification
     window; on the repo's own log they must land on the same instant."""
     ec = _load_scripts_module("export_census")

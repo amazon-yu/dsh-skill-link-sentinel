@@ -114,8 +114,29 @@ def _window_ends(log: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
-def load_results(results_dir: Path) -> List[Dict[str, Any]]:
-    """One normalized row per *-repo result file; __tree__ files excluded."""
+def _manifest_names(path: Path) -> List[str]:
+    """Repo names declared by a survey manifest (one JSON object per line)."""
+    names: List[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            name = json.loads(line).get("name")
+        except ValueError:
+            continue
+        if name:
+            names.append(name.replace("__", "/"))
+    return names
+
+
+def load_results(results_dir: Path, only: Optional[set] = None) -> List[Dict[str, Any]]:
+    """One normalized row per *-repo result file; __tree__ files excluded.
+
+    ``only`` scopes the load to one dataset: results outside that manifest's
+    repo set are dropped so two batches sharing one results directory can
+    never be counted under a single denominator by accident.
+    """
     rows: List[Dict[str, Any]] = []
     for path in sorted(results_dir.glob("*.json")):
         if "__tree__" in path.name:
@@ -129,9 +150,12 @@ def load_results(results_dir: Path) -> List[Dict[str, Any]]:
         rep = doc.get("report") or {}
         if not rep:
             continue  # clone-failure stubs carry no report
+        repo = (meta.get("name") or path.stem).replace("__", "/")
+        if only is not None and repo not in only:
+            continue
         egress = rep.get("egress") or {}
         rows.append({
-            "repo": (meta.get("name") or path.stem).replace("__", "/"),
+            "repo": repo,
             "source": meta.get("source"),
             "verdict": rep.get("verdict"),
             "egress_verdict": egress.get("verdict"),
@@ -193,9 +217,13 @@ def render_markdown(aggregate: Dict[str, Any]) -> str:
         "",
         f"scanned {aggregate['scanned']} / published {aggregate['published']}"
         f" / held {aggregate['held']}",
-        "",
-        "| verdict | count |",
-        "| --- | --- |",
+    ]
+    ds = aggregate.get("dataset")
+    if ds:
+        lines.append(f"数据集 {ds['manifest']}：声明 {ds['declared']} / 解析 "
+                     f"{ds['resolved']} / 缺 {len(ds['missing'])}")
+    lines += [
+        "", "| verdict | count |", "| --- | --- |",
     ]
     lines += [f"| {k} | {v} |" for k, v in aggregate["verdict_distribution"].items()]
     lines += ["", "| egress_verdict | count |", "| --- | --- |"]
@@ -224,6 +252,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--md", action="store_true",
                     help="emit the Markdown table view instead of the aggregate JSON "
                          "(same numbers, one canonical source)")
+    ap.add_argument("--manifest", type=Path, default=None,
+                    help="scope the census to one dataset: a survey manifest (jsonl) whose "
+                         "repo names filter the results directory, so batches sharing one "
+                         "directory can never be counted under a single denominator")
     args = ap.parse_args(argv)
 
     if not args.results.is_dir():
@@ -231,11 +263,33 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 3
 
     log = _load_log(args.log)
-    rows = load_results(args.results)
+    only = None
+    dataset: Optional[Dict[str, Any]] = None
+    if args.manifest is not None:
+        if not args.manifest.is_file():
+            print(f"{PROG}: manifest not found: {args.manifest}", file=sys.stderr)
+            return 3
+        names = _manifest_names(args.manifest)
+        only = set(names)
+        rows = load_results(args.results, only=only)
+        resolved = {r["repo"] for r in rows}
+        missing = sorted(set(names) - resolved)
+        dataset = {
+            "manifest": args.manifest.stem,
+            "declared": len(names),
+            "resolved": len(resolved),
+            "missing": missing,
+        }
+        print(f"{PROG}: dataset {args.manifest.stem}: declared {len(names)}, "
+              f"resolved {len(resolved)}, missing {len(missing)}", file=sys.stderr)
+    else:
+        rows = load_results(args.results)
     if not rows:
         print(f"{PROG}: no usable report files under {args.results}", file=sys.stderr)
         return 3
     aggregate = build_aggregate(rows, log)
+    if dataset is not None:
+        aggregate = dict(aggregate, dataset=dataset)
 
     payload: Dict[str, Any] = aggregate
     if args.network:
