@@ -174,10 +174,13 @@ reported independently.
 `"egress": null` in the JSON means the audit did not run — it never means "no
 egress found". Do not read a missing block as a clean result.
 
-Sink coverage: `requests.*`, `httpx.*`, `urllib.request` (`urlopen` /
-`Request` / `urlretrieve`, fully-qualified and from-import bare forms),
-`http.client.HTTP(S)Connection`, `urllib3.PoolManager`, and
-`socket.create_connection` are first-class and regression-tested. The
+Sink coverage: 19 first-class, regression-tested sinks in four language
+families — JS/TS (`fetch`, `sendBeacon`, `axios`, XHR, Node `http/https`,
+WebSocket, `got`, `session.post`), Python (`requests`, `httpx`,
+`urllib.request` urlopen/Request/urlretrieve fully-qualified and bare,
+`http.client` HTTP(S)Connection, `urllib3.PoolManager`,
+`socket.create_connection`/`socket.socket`), shells (`curl`, `wget`,
+`Invoke-WebRequest`/`Invoke-RestMethod`), and Go (`http.Post/Get/…`). The
 scanner does **no type inference**: an outbound call made through a client
 alias (`client = requests.Session()` then `client.post(...)`) cannot be
 attributed to a client type, so it is never graded `undeclared`. When an
