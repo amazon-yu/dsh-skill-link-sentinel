@@ -321,7 +321,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         safe = str(r["meta"].get("name", "unnamed")).replace("/", "_")
         (results_dir / f"{safe}.json").write_text(
             json.dumps(r, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    shutil.rmtree(workdir, ignore_errors=True)
+    if not args.keep_clones:
+        # R5 verdict precondition: this sweep used to run unconditionally and
+        # silently deleted the clone trees --keep-clones had promised to keep,
+        # which is how the R4 evidence clones were lost mid-census.
+        shutil.rmtree(workdir, ignore_errors=True)
     print(f"[survey] done: {summary['repos_scanned']} scanned,"
           f" {summary['repos_failed']} failed -> {out_dir / 'summary.json'}", file=sys.stderr)
     return 0

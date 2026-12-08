@@ -2410,3 +2410,50 @@ def t91_network_alias_provisional_flag_and_snapshot_shell():
 
 if __name__ == "__main__":
     sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))
+
+
+# ------------------------------------------------- survey keep-clones fix ----
+# R5 verdict precondition: the sweep's tail used to rmtree(workdir) without
+# looking at --keep-clones, silently deleting every clone tree the flag had
+# promised to keep (this is how the R4 evidence clones were lost mid-census).
+@test
+def tzz01_survey_keeps_clones_when_flagged():
+    import importlib.util
+    sp = SKILL_ROOT / "scripts" / "survey.py"
+    spec = importlib.util.spec_from_file_location("survey_mod", sp)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    here = Path(tempfile.mkdtemp(prefix="survey-kc-"))
+    try:
+        out = here / "run"
+        out.mkdir()
+        clones = out / "clones"
+        clones.mkdir()
+        # a fake clone tree: one scanned repo dir + one result json
+        (clones / "repo-a").mkdir()
+        (clones / "repo-a" / "SKILL.md").write_text("x", encoding="utf-8")
+        results = out / "results"
+        results.mkdir()
+        (results / "repo-a.json").write_text(
+            json.dumps({"meta": {"name": "repo-a"},
+                        "report": {"verdict": "clean", "findings": [],
+                                   "egress": {"verdict": "not-audited"}}}),
+            encoding="utf-8")
+        manifest = here / "m.json"
+        manifest.write_text(json.dumps({"repos": []}), encoding="utf-8")
+
+        # --keep-clones: the clone tree must survive the run
+        rc = mod.main(["--manifest", str(manifest), "--out", str(out),
+                       "--keep-clones"])
+        eq(rc, 0, "keep-clones run must exit 0")
+        ok((clones / "repo-a").is_dir(),
+           "--keep-clones must keep out/clones/<repo> after the run")
+
+        # default: the tail sweep removes the clone tree as before
+        rc2 = mod.main(["--manifest", str(manifest), "--out", str(out)])
+        eq(rc2, 0, "default run must exit 0")
+        ok(not clones.exists(),
+           "default (no flag) must still remove out/clones after the run")
+    finally:
+        shutil.rmtree(here, ignore_errors=True)
