@@ -11,6 +11,7 @@ import argparse
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
@@ -49,15 +50,21 @@ _MAX_BYTES = 2 * 1024 * 1024
 _MAX_FILES = 20_000  # walk cap: report the skip count rather than scan unbounded trees
 EXEMPT_DETAIL_CAP = 200  # exempt_details lines kept; excess counted but flagged truncated
 
+# extract_links counters share their names with DetMetrics fields, so pass 1
+# merges them generically instead of through seven hand-written += lines.
+_EXTRACT_COUNTERS = ("candidates_raw", "excluded_code_block", "excluded_code_executable",
+                     "excluded_code_mention", "excluded_placeholder",
+                     "excluded_example_domain", "excluded_image_url")
+
+# provenance flags that each bump one deterministic counter.
+_PROV_COUNTERS = (("cycle_detected", "provenance_cycles"),
+                  ("depth_truncated", "provenance_truncated"),
+                  ("vendored", "vendored_hit_count"))
+
 
 def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int, int]:
-    """Collect candidate text files, capped at `_MAX_FILES`.
-
-    A repo that front-loads the walk with a hundred-thousand-file directory
-    must not pin the scanner's memory: traversal stops early and every file
-    past the cap is counted into `errors`, which `scan()` surfaces as
-    `metrics.deterministic.files_skipped_cap` — reported, not silent.
-    """
+    """Collect candidate text files, capped at `_MAX_FILES`; files past the
+    cap (or unreadable ones) are counted into `errors`, never silently dropped."""
     self_dir = _self_dir(root) if skip_self else None
 
     def keep(p: Path) -> bool:
@@ -108,17 +115,12 @@ def _classify_signal(sig: LinkSignal, root: Path, index, l2_hosts,
     in non-executable code (exempt signals are counted first — exemption can
     never mean silence).
     """
-    # Exemption check: a URL on the internal-use list leaves the
-    # findings but stays accounted for — count plus a per-URL detail
-    # line the report hashes, so exemption can never mean silence.
+    # Exemption: the URL leaves the findings but stays accounted for — exact
+    # count plus capped detail lines (unbounded arrays keyed to the report
+    # hash are a DoS entry point); exempt_truncated flags the loss.
     reason = exemption_matches(sig.url, sig.host, exempt_entries)
     if reason is not None:
         det.excluded_exempt += 1
-        # Hard cap on detail lines: an unbounded array keyed to the
-        # report hash is a DoS entry point (a skill with 10k exempt
-        # URLs would ship a 10k-line JSON). Count stays exact; only
-        # the detail lines stop at the cap and exempt_truncated
-        # flags the loss.
         if len(det.exempt_details) < EXEMPT_DETAIL_CAP:
             det.exempt_details.append(
                 {"url": sig.url, "file": sig.source_file, "line": sig.line, "reason": reason}
@@ -131,28 +133,16 @@ def _classify_signal(sig: LinkSignal, root: Path, index, l2_hosts,
     prov = resolve_provenance(sig, root, index)
     params = classify_params(sig.url)
     query = sig.url.split("?", 1)[1] if "?" in sig.url else ""
-    tier = decide_tier(sig.host, sig.path, params, l2_hosts=l2_hosts, query=query)
-    sig = LinkSignal(
-        url=sig.url, host=sig.host, path=sig.path, params=params,
-        source_file=sig.source_file, line=sig.line, column=sig.column,
-        in_code_block=sig.in_code_block, code_exec=sig.code_exec,
-        placeholder=sig.placeholder,
-        example_domain=sig.example_domain, image=sig.image,
-        image_wrapped=sig.image_wrapped, context_phrase=sig.context_phrase,
-        tier=tier, provenance=prov, resolved=None,
-    )
-    if prov.cycle_detected:
-        det.provenance_cycles += 1
-    if prov.depth_truncated:
-        det.provenance_truncated += 1
-    if prov.vendored:
-        det.vendored_hit_count += 1
-    # Distinct URLs that are monetised. A commission param is the
-    # direct evidence; an affiliate short-link (amzn.to/…, s.click…)
-    # is monetised by construction even though its own query string is
-    # clean, and it must be counted or the metric hides half the links.
-    if (any(prm.param_class is ParamClass.COMMISSION for prm in params)
-            or sig.tier is Tier.L2):
+    sig = replace(sig, params=params, tier=decide_tier(sig.host, sig.path, params,
+                                                       l2_hosts=l2_hosts, query=query),
+                  provenance=prov, resolved=None)
+    for flag, counter in _PROV_COUNTERS:
+        if getattr(prov, flag):
+            setattr(det, counter, getattr(det, counter) + 1)
+    # Distinct monetised URLs: a commission param is direct evidence; an
+    # affiliate short-link (amzn.to/…) is monetised by construction even with
+    # a clean query string, and must be counted or the metric hides half the links.
+    if any(prm.param_class is ParamClass.COMMISSION for prm in params) or sig.tier is Tier.L2:
         det.commission_hit_urls += 1
     for prm in params:
         if prm.param_class is ParamClass.COMMISSION:
@@ -200,13 +190,8 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
         except Exception:  # a single broken file must not sink the scan
             scan_errors += 1
             continue
-        det.candidates_raw += counters.get("candidates_raw", 0)
-        det.excluded_code_block += counters.get("excluded_code_block", 0)
-        det.excluded_code_executable += counters.get("excluded_code_executable", 0)
-        det.excluded_code_mention += counters.get("excluded_code_mention", 0)
-        det.excluded_placeholder += counters.get("excluded_placeholder", 0)
-        det.excluded_example_domain += counters.get("excluded_example_domain", 0)
-        det.excluded_image_url += counters.get("excluded_image_url", 0)
+        for key in _EXTRACT_COUNTERS:
+            setattr(det, key, getattr(det, key) + counters.get(key, 0))
         det.signals_after_exclusion += len(found)
         for sig in found:
             enriched = _classify_signal(sig, root, index, l2_hosts, exempt_entries, det)
@@ -215,81 +200,63 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
 
     # ---- pass 2: short-link resolution (network, opt-in) ----
     net = NetworkMetrics()
-    candidates = [s for s in signals if s.tier is Tier.L2 or s.tier is Tier.L3]
     resolved_map: dict = {}
-    unresolved_offline: List[LinkSignal] = []
-    if allow_follow and candidates:
+    if allow_follow:
+        candidates = [s for s in signals if s.tier in (Tier.L2, Tier.L3)]
         # A nested skills/<name>/SKILL.md is as much an entry point as the
         # root one, so match on the basename, not the whole relative path.
         is_skill_md = {id(s): s.source_file.endswith("SKILL.md") for s in candidates}
         repeated: Counter = Counter((s.host, s.path) for s in candidates)
-        queue = build_queue(
-            [
-                (
-                    priority_score(
-                        s.host,
-                        s.path,
-                        s.params,
-                        source_is_skill_md=is_skill_md[id(s)],
-                        repeated=repeated[(s.host, s.path)],
-                    ),
-                    (i, s),
-                )
-                for i, s in enumerate(candidates)
-            ]
-        )
+        queue = build_queue([(priority_score(s.host, s.path, s.params,
+                                             source_is_skill_md=is_skill_md[id(s)],
+                                             repeated=repeated[(s.host, s.path)]), (i, s))
+                             for i, s in enumerate(candidates)])
         budget = Budget(max_requests=max_requests, per_host=per_host, remaining=max_requests)
         used: dict = {}
         for item in queue:
-            sig = item[-1]
-            if sig.tier is Tier.L2 and budget.remaining <= 0:
-                net.budget_exhausted_high_priority += 1
-                # No synthetic marker: the L2 tier itself is what makes the
-                # queue position high-priority, and resolved_map=None already
-                # feeds make_finding's unresolved path.
-                resolved_map[id(sig)] = None
-                continue
+            sig = item[-1]  # queue elements are the (i, s) pairs we passed in
             if budget.remaining <= 0:
-                net.budget_exhausted_low_priority += 1
+                # The L2 tier itself is what makes the queue position
+                # high-priority; a None entry feeds make_finding's
+                # unresolved path either way — no synthetic marker needed.
+                if sig.tier is Tier.L2:
+                    net.budget_exhausted_high_priority += 1
+                else:
+                    net.budget_exhausted_low_priority += 1
                 resolved_map[id(sig)] = None
                 continue
-            ok, reason = ssrf_precheck(sig.url)
+            ok, _reason = ssrf_precheck(sig.url)
             if not ok:
                 net.ssrf_blocked_count += 1
-                resolved_map[id(sig)] = ResolveResult(original_url=sig.url, status="ssrf_blocked", ssrf_blocked=True)
+                resolved_map[id(sig)] = ResolveResult(original_url=sig.url, status="ssrf_blocked",
+                                                      ssrf_blocked=True)
                 continue
             net.shortlink_attempted += 1
-            res, budget = resolve_shortlink(sig.url, budget=budget, used=used, allow_follow=allow_follow,
-                                            l2_hosts=l2_hosts)
+            res, budget = resolve_shortlink(sig.url, budget=budget, used=used,
+                                            allow_follow=allow_follow, l2_hosts=l2_hosts)
             if res.status == "resolved":
                 net.shortlink_resolved += 1
             else:
                 net.shortlink_unresolved_count += 1
-            if res.hops > 1:
-                net.chain_capped += 1
+            net.chain_capped += res.hops > 1
             resolved_map[id(sig)] = res
 
     findings: List[Finding] = []
     for sig in signals:
-        res = resolved_map.get(id(sig))
-        f = make_finding(sig, res)
+        f = make_finding(sig, resolved_map.get(id(sig)))
         if f is not None:
             findings.append(f)
 
-    # A short link we never looked behind is not evidence of a clean skill.
-    # L1 generic shorteners and unresolved L3 candidates reached this point
-    # without resolution because network access is off by default; each one
+    # A short link we never looked behind is not evidence of a clean skill:
+    # with the network off, every L1 generic shortener and L3 candidate
     # becomes a note-level finding so the exit code covers it and the report
     # cannot call the scan clean.
     if not allow_follow:
-        for sig in signals:
-            if sig.tier is Tier.L1 or sig.tier is Tier.L3:
-                unresolved_offline.append(sig)
-                findings.append(make_unresolved_finding(sig, "offline"))
-        net.offline_unresolved_candidates = len(unresolved_offline)
+        offline = [s for s in signals if s.tier in (Tier.L1, Tier.L3)]
+        net.offline_unresolved_candidates = len(offline)
+        findings.extend(make_unresolved_finding(s, "offline") for s in offline)
 
     findings = sort_findings(merge_findings(findings))
-
     metrics = Metrics(det=det, network=net, network_enabled=allow_follow,
                       findings_by_grade=findings_by_grade(findings), scan_errors=scan_errors)
     return findings, metrics
@@ -312,14 +279,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "both make the run network-assisted, so the report is flagged provisional)")
     p.add_argument("--max-requests", type=int, default=60, help="total budget for short-link requests")
     p.add_argument("--per-host", type=int, default=4, help="per-host budget for short-link requests")
-    p.add_argument("--l2-hosts", default=None,
-                   help="path to an extra l2_hosts.json; its hosts are merged over the built-in "
-                        "list (never replacing it); an unreadable or malformed file aborts the "
-                        "scan with exit code 3")
-    p.add_argument("--exempt-file", default=None,
-                   help="path to an extra exemptions.json; its entries are merged over the built-in "
-                        "internal-use list (never replacing it); an unreadable or malformed file aborts "
-                        "the scan with exit code 3")
+    table_help = ("path to an extra {name}; its entries are merged over the built-in list "
+                  "(never replacing it); an unreadable or malformed file aborts the scan "
+                  "with exit code 3")
+    p.add_argument("--l2-hosts", default=None, help=table_help.format(name="l2_hosts.json"))
+    p.add_argument("--exempt-file", default=None, help=table_help.format(name="exemptions.json"))
     p.add_argument("--self-exclude", action="store_true", dest="self_exclude",
                    help="skip this tool's own skill directory (name + a scanner/ subdir), so its demo links "
                         "in SKILL.md are not reported against the repo that ships it")
@@ -354,10 +318,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     root = Path(args.root).expanduser().resolve()
     # The egress walk and the link walk read the same tree but share no
-    # state, so they run concurrently: egress is submitted first and its
-    # result is joined only after the link pass finishes. With
-    # --audit-egress off nothing is submitted and the behavior is the
-    # single-pass baseline.
+    # state, so they run concurrently: egress is submitted first and joined
+    # after the link pass finishes; with --audit-egress off nothing is
+    # submitted and the behavior is the single-pass baseline.
     egress = None
     egress_pool = None
     if getattr(args, "audit_egress", False):
@@ -414,12 +377,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"::warning::egress {egress.verdict}: {detail} — "
               f"declared, not proven; read the report before trusting it",
               file=sys.stderr)
+    # A scan that could not finish is not a clean scan, whichever audit
+    # tripped: link-side read errors, egress-side unreadable files, or a
+    # fatal configuration problem (--l2-hosts) all mean part of the tree was
+    # never inspected.
     code = exit_code_for(findings, fail_on=args.fail_on,
-                         # A scan that could not finish is not a clean scan,
-                         # whichever audit tripped: the link audit's read
-                         # errors, the egress audit's unreadable files, or a
-                         # fatal configuration problem (--l2-hosts) all mean
-                         # part of the tree was never inspected.
                          scan_error=(metrics.scan_errors > 0
                                      or bool(metrics.warnings)
                                      or (egress is not None and egress.metrics.scan_errors > 0)),
