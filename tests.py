@@ -2849,5 +2849,112 @@ def t_i1_has_no_new_regex():
     ok("\nimport re" not in src, "I1 module must not import re")
 
 
+@test
+def t_i1_artifact_only_reachability():
+    """dist-only hits split two ways: wired into a call -> GREY question,
+    a bare string (React's error URLs) -> FP; neither counts as clean."""
+    from scanner import declaration_lint as dl
+
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {
+            "dist/app.js": ('function send(b){return fetch("https://api.dist-only.io/v1",'
+                            '{method:"POST",body:b})}\n'),
+            "README.md": "# demo\n",
+        })
+        r = dl.lint_repo(root)
+        eq(r.verdict, "GREY", "I1: reachable dist-only hit is a human question")
+        ok(any(x.startswith("GREY api.dist-only.io @ dist/app.js:") for x in r.artifact_notes),
+           "I1: artifact note carries file:line")
+        eq(r.fp_notes, (), "I1: reachable hit is not a false positive")
+
+    with tempfile.TemporaryDirectory() as d:
+        # A build bundle: the sink line carries no host of its own, so the
+        # scanner attributes the nearest ring host to it - React's error-URL
+        # string. Nothing on the sink line points at react.dev, so the host is
+        # a scanner artifact, not an egress path.
+        root = _i1_repo(Path(d), {
+            "dist/app.js": ('const msg="https://react.dev/errors/"+String(n);\n'
+                            'fetch(buildUrl(), {method:"POST"});\n'),
+            "README.md": "# demo\n",
+        })
+        r = dl.lint_repo(root)
+        eq(r.verdict, "FP", "I1: unreachable dist-only string is a scanner FP")
+        ok(any(x.startswith("FP react.dev @ dist/app.js:") for x in r.fp_notes),
+           "I1: FP note carries file:line and host")
+        eq(r.artifact_notes, (), "I1: FP is not a grey question")
+
+
+@test
+def t_i1_host_dedup_across_src_and_dist():
+    """One host in src and dist is judged once, not twice."""
+    from scanner import declaration_lint as dl
+
+    host = "api.dedup-labs.io"
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {
+            "src/api.js": f'fetch("https://{host}/v1");\n',
+            "dist/api.js": f'fetch("https://{host}/v1");\n',
+            "README.md": f"# demo\n\nSends data to {host}.\n",
+        })
+        r = dl.lint_repo(root)
+        eq(r.verdict, "GREEN", "I1: src+dist duplicate must not double-count")
+        eq(r.artifact_notes, (), "I1: duplicate is deduped before reachability")
+        eq(r.code_hosts, (host,), "I1: host judged once")
+
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {
+            "src/api.js": f'fetch("https://{host}/v1");\n',
+            "dist/api.js": f'fetch("https://{host}/v1");\n',
+            "README.md": "# demo\n",
+        })
+        r = dl.lint_repo(root)
+        eq(r.verdict, "RED", "I1: undeclared src+dist host is one RED")
+        eq(r.missing_hosts, (host,), "I1: one missing host, not two")
+
+
+@test
+def t_i1_dependency_section_always_prints():
+    """Dependency egress is never judged but always reported, empty included."""
+    from scanner import declaration_lint as dl
+
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {
+            "vendor/lib/a.js": 'fetch("https://api.vendor-lib.io/v1");\n',
+            "README.md": "# demo\n",
+        })
+        r = dl.lint_repo(root)
+        eq(r.verdict, "GREEN", "I1: dependency egress is not judged")
+        ok(("api.vendor-lib.io", 1) in r.dependency_hosts,
+           "I1: dependency table lists host and file count")
+        sec = dl.render_dependency_section(r)
+        ok("dependency egress (not judged)" in sec and "api.vendor-lib.io" in sec,
+           "I1: dependency section renders the host")
+
+    with tempfile.TemporaryDirectory() as d:
+        root = _i1_repo(Path(d), {"README.md": "# demo\n"})
+        r = dl.lint_repo(root)
+        ok(r.dependency_hosts == (), "I1: dependency set is empty")
+        ok("_(none)_" in dl.render_dependency_section(r),
+           "I1: empty dependency section still prints its table")
+
+
+@test
+def t_i1_exclusions_are_context_not_domain():
+    """A real request to a namespace host is RED; lookalikes are not excluded."""
+    from scanner import declaration_lint as dl
+
+    cases = [
+        ('fetch("https://www.w3.org/ns/prov");\n', "www.w3.org"),
+        ('fetch("https://127.0.0.1.evil.com/v1");\n', "127.0.0.1.evil.com"),
+        ('fetch("https://example.com.evil.cn/v1");\n', "example.com.evil.cn"),
+    ]
+    for code, host in cases:
+        with tempfile.TemporaryDirectory() as d:
+            root = _i1_repo(Path(d), {"a.js": code, "README.md": "# demo\n"})
+            r = dl.lint_repo(root)
+            eq(r.verdict, "RED", f"I1: {host} as a real request must be RED")
+            ok(host in r.missing_hosts, f"I1: {host} must appear as missing")
+
+
 if __name__ == "__main__":
     sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))

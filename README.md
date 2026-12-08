@@ -76,6 +76,18 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 
 敢公开误伤率的工具，比不敢的可靠：这 8 仓误伤对应的扫描器缺口（占位域/回环豁免、命名空间常量、BASE 变量回填、vendored 产物归级、测试脚本识别）已列入 Roadmap 改进项。
 
+### I1 披露 lint：九仓回放的可复核分布
+
+同一套 sink 表现在也用来核验「文档是否点名了代码要连的 host」（`scanner/declaration_lint.py`，定义见 [docs/declaration-lint.md](docs/declaration-lint.md)）。九仓回放输出的是逐仓 verdict + `file:line` 证据，不是「9/9 通过」：
+
+| verdict | 仓数 | 说明 |
+| --- | --- | --- |
+| GREEN | 7 | 代码与文档一致（含占位域、命名空间常量等排除类） |
+| RED | 1 | claude-in-dsh：`api.anthropic.com @ lib/index.js:3989`，功能披露了但没点名 host |
+| FP | 1 | personal-memory：`react.dev` 只出现在构建产物的错误文案里，没有调用点 |
+
+依赖目录（`node_modules/`、`vendor/` 等）不判定但始终单列一节；构建产物先与源码去重，dist-only 命中按字符串是否在调用参数里分流到 GREY（人工队列，不算 clean）或 FP（扫描器假阳性）。**I1 的命中率不是普查率**：I1 只管「声明与代码一致」，148 仓的分布只引用带分母的普查数字，两者不换算。
+
 <!-- notifications:start -->
 ## 仓主通知状态
 

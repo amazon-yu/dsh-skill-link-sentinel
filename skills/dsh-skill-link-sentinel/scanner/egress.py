@@ -993,6 +993,39 @@ def _sev_rank(s: Severity) -> int:
     return {Severity.HIGH: 4, Severity.MEDIUM: 3, Severity.LOW: 2, Severity.INFO: 1}[s]
 
 
+def sink_sites(root: Path) -> List[Tuple[str, int, str, str]]:
+    """Every sink line with an attributable host: (file, line, host, rule).
+
+    scan_egress grades *pairs* (content read near a sink), so a bare
+    `fetch("https://host")` produces no finding even though the host is on the
+    wire. The I1 declaration lint needs exactly that raw set, from the same
+    table and the same host attribution - no second set of patterns.
+    """
+    sites: List[Tuple[str, int, str, str]] = []
+    root = Path(root)
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or not _in_scope(p):
+            continue
+        lines = _read_lines(p)
+        if lines is None:
+            continue
+        try:
+            rel = p.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        for i, raw in enumerate(lines):
+            m = _first_match(_SINKS, raw)
+            if not m:
+                continue
+            rule = m[0]
+            host = _host_near(lines, i)
+            if host is None and rule in _CONSTRUCTOR_SINKS:
+                host = _quoted_host_near(lines, i)
+            if host:
+                sites.append((rel, i + 1, host, rule))
+    return sites
+
+
 def egress_findings_to_dict(findings: Sequence[EgressFinding]) -> List[dict]:
     out = []
     for f in findings:
