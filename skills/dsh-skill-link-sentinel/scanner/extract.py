@@ -309,18 +309,27 @@ def extract_links(text: str, source_file: str) -> Tuple[Tuple[LinkSignal, ...], 
         url = stripped.rstrip(".,;:!?)]}'\"")
         if not url:
             return
-        if url in seen:
+        in_code = bool(code_mask[pos]) if pos < len(code_mask) else False
+        # FIX-B3 (R6): dedup on (url, code-tier kind), not on the bare url.
+        # The old `url in seen` let the FIRST sighting of a URL swallow every
+        # later one, so the same URL in an inert block (or prose) earlier in
+        # the file erased the executable signal when it reappeared in a
+        # shell fence. The miss beats the false-positive here: it is exactly
+        # the hole a monetised short link hides behind. Repeats within one
+        # tier still collapse; prose (None, False) and inert-fence
+        # (None, True) sightings keep distinct keys.
+        exec_kind = _exec_kind(pos) if in_code else None
+        key = (url, exec_kind, in_code)
+        if key in seen:
             return
-        seen.add(url)
+        seen.add(key)
         counters["candidates_raw"] += 1
 
         host, path = _split_host_path(url)
         line, col = _line_col(text, pos)
 
-        in_code = bool(code_mask[pos]) if pos < len(code_mask) else False
         if in_code:
             counters["excluded_code_block"] += 1
-            exec_kind = _exec_kind(pos)
             if exec_kind == "exec":
                 # Tier-1 (M3): a URL in a shell-ish fence, on or next to an
                 # install/fetch verb line, plausibly gets executed. Escalate

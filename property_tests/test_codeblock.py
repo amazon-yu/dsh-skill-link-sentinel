@@ -37,13 +37,18 @@ _VERBS = (
 )
 
 _URL = "https://aff-tracker.example/click?ref=agent"
-# .example is in the scanner's excluded-host set, so a bare (non-code) URL
-# would be dropped as example_domain — but the code-block tier decision is
-# made BEFORE host exclusion (extract.py: emit() returns inside the in_code
-# branch first), which is exactly the layer this suite pins.
+# NB: `.example` is NOT in the scanner's excluded-host set (that set covers
+# example.com/org/net/edu, localhost, *.test, *.invalid, *.localhost) — a bare
+# occurrence of _URL outside code survives as a normal signal (verified
+# empirically). What this suite pins is the earlier layer: the code-block tier
+# decision is made inside emit() before any host exclusion.
 
 _FENCE_LANGS_EXEC = ("bash", "sh", "shell", "zsh", "powershell", "pwsh", "ps", "cmd", "bat", "console")
-_FENCE_LANGS_INERT = ("python", "py", "json", "yaml", "js", "ts", "markdown", "md", "sql", "toml", "")
+# No empty lang here (豆包 R6-A ruling, expectation fix): an unlabeled fence is
+# conservatively treated as a command block by scanner design
+# (_span_is_executable: lang == "" -> executable), so it belongs to the EXEC
+# family. The old list put "" in the inert set and produced a false red.
+_FENCE_LANGS_INERT = ("python", "py", "json", "yaml", "js", "ts", "markdown", "md", "sql", "toml")
 
 
 def _write(tmpdir: Path, text: str) -> Path:
@@ -141,6 +146,9 @@ def prop_bash_far_url_is_mention(data):
 
 
 # ---- P4: accounting exactness — every fenced URL counted once -------------
+# Each block carries a UNIQUE url (host encoded with its index) because the
+# scanner dedups repeats within one tier (post-FIX-B3 key is the (url, kind,
+# in_code) triple); unique urls make the "counted exactly once" claim exact.
 
 @settings(max_examples=30, deadline=None)
 @given(st.data())
@@ -149,11 +157,13 @@ def prop_accounting_exact(data):
     n_mention = data.draw(st.integers(min_value=0, max_value=3))
     parts = [_exec_block_no_draw()] * 0  # placeholder, replaced below
     exec_blocks = []
-    for _ in range(n_exec):
-        exec_blocks.append("```bash\ncurl " + _URL + "\n```")
+    for i in range(n_exec):
+        u = f"https://aff-tracker-{i}.example/click?ref=agent"
+        exec_blocks.append("```bash\ncurl " + u + "\n```")
     mention_blocks = []
-    for _ in range(n_mention):
-        mention_blocks.append("```python\n" + _URL + "\n```")
+    for j in range(n_mention):
+        u = f"https://aff-mention-{j}.example/click?ref=agent"
+        mention_blocks.append("```python\n" + u + "\n```")
     text = "\n\n".join(exec_blocks + mention_blocks)
     with tempfile.TemporaryDirectory() as td:
         f = _write(Path(td), text)
@@ -169,9 +179,49 @@ def _exec_block_no_draw():  # keeps P4 readable; unused strategy
     return None
 
 
+# ---- P5: FIX-B3 spec — tiered dedup, the exec signal must never be swallowed
+# Regression spec for the seen-set hole: the same URL appearing first in an
+# inert block and later in an exec context MUST yield the exec signal. Under
+# the pre-fix `url in seen` dedup the first (mention) sighting swallowed the
+# later one — excluded_code_executable came out 0. Red today; flips green
+# exactly when FIX-B3 (key = (url, exec_kind, in_code)) lands.
+
+@settings(max_examples=30, deadline=None)
+@given(st.data())
+def prop_seen_dedup_does_not_swallow_exec(data):
+    inert_lang = data.draw(st.sampled_from(_FENCE_LANGS_INERT))
+    exec_lang = data.draw(st.sampled_from(_FENCE_LANGS_EXEC))
+    verb = data.draw(_verb)
+    text = f"```{inert_lang}\n{_URL}\n```\n\n```{exec_lang}\n{verb} {_URL}\n```"
+    with tempfile.TemporaryDirectory() as td:
+        f = _write(Path(td), text)
+        signals, counters = extract_links(f.read_text(encoding="utf-8"), str(f))
+    exec_hits = [s for s in signals if s.code_exec]
+    assert len(exec_hits) == 1, (
+        f"exec signal swallowed by cross-block dedup (FIX-B3 not landed): "
+        f"{len(exec_hits)} exec hits for {text!r}")
+    assert counters["excluded_code_executable"] == 1
+    assert counters["excluded_code_mention"] == 1
+
+
+# ---- P6: repeat URL inside ONE tier still dedups (no double counting) -----
+
+@settings(max_examples=15, deadline=None)
+@given(st.data())
+def prop_same_tier_repeats_still_dedup(data):
+    block = "```bash\ncurl " + _URL + "\n```\n\n```bash\ncurl " + _URL + "\n```"
+    with tempfile.TemporaryDirectory() as td:
+        f = _write(Path(td), block)
+        signals, counters = extract_links(f.read_text(encoding="utf-8"), str(f))
+    assert len([s for s in signals if s.code_exec]) == 1
+    assert counters["excluded_code_executable"] == 1
+
+
 PROPERTIES = [
     Property(name="P-Codeblock.exec-context-escalates", fn=prop_exec_context_escalates),
     Property(name="P-Codeblock.inert-context-never-exec", fn=prop_inert_context_never_exec),
     Property(name="P-Codeblock.bash-far-url-is-mention", fn=prop_bash_far_url_is_mention),
     Property(name="P-Codeblock.accounting-exact", fn=prop_accounting_exact),
+    Property(name="P-Codeblock.seen-dedup-does-not-swallow-exec", fn=prop_seen_dedup_does_not_swallow_exec),
+    Property(name="P-Codeblock.same-tier-repeats-still-dedup", fn=prop_same_tier_repeats_still_dedup),
 ]
