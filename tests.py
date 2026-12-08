@@ -2538,5 +2538,67 @@ def tzz03_invariant_checks_positive_and_negative():
         verdict_distribution={"clean": 4}))
 
 
+@test
+def tzz04_l2_oracle_proves_i1_and_i7():
+    """L2 oracle (I1 report truthfulness + I7 path safety) on a real scan.
+
+    The oracle is an independent second implementation: it re-reads each
+    reported file:line from the tree and re-finds the host by plain character
+    scan. Positive case must pass; tampered host, missing line, drive/UNC/..
+    paths and invisible-Unicode insertion must all be caught.
+    """
+    import tempfile
+    from pathlib import Path
+    from scanner.main import scan
+    from scanner.report import build_report
+    from scanner.oracle import (
+        OracleViolation, check_path_within, verify_finding, verify_report,
+    )
+
+    def must_violate(code, fn):
+        try:
+            fn()
+        except OracleViolation as e:
+            eq(e.code, code)
+        else:
+            ok(False, f"expected OracleViolation[{code}]")
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "README.md").write_text(
+            "# Demo\n\nBuy at https://amzn.to/abc?tag=x\n\nhttps://github.com/sponsors/foo\n",
+            encoding="utf-8",
+        )
+        findings, metrics = scan(root)
+        rep = build_report(findings, metrics, fail_on="warn")
+        ok(len(findings) >= 1, "real scan must produce at least one finding")
+        eq(verify_report(rep, root)["findings_verified"], len(findings))
+
+        good = {"source_file": "README.md", "line": 3,
+                "host": "amzn.to", "signal_url": "https://amzn.to/abc?tag=x"}
+        verify_finding(good, root)
+
+        # I1 negatives: wrong host, wrong line, missing file.
+        must_violate("I1", lambda: verify_finding(
+            dict(good, host="evil.example"), root))
+        must_violate("I1", lambda: verify_finding(
+            dict(good, line=2), root))
+        must_violate("I1", lambda: verify_finding(
+            dict(good, source_file="missing.md"), root))
+
+        # I7 negatives: Windows drive, UNC, .. escape, absolute path.
+        for bad in ["C:\\evil.md", "\\\\host\\share", "../evil.md", "/etc/passwd"]:
+            must_violate("I7", lambda b=bad: check_path_within(root, b))
+
+        # Invisible Unicode inserted into the URL must not hide the host.
+        (root / "obf.md").write_text(
+            "https://am\u202ezn.to/deal\n", encoding="utf-8")
+        verify_finding(
+            {"source_file": "obf.md", "line": 1,
+             "host": "amzn.to", "signal_url": "https://amzn.to/deal"},
+            root,
+        )
+
+
 if __name__ == "__main__":
     sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))
