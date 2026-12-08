@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import harness
 
-_MODULES = ["test_sink", "test_unicode", "test_codeblock"]
+_MODULES = ["test_sink", "test_unicode", "test_codeblock", "test_exit_merge"]
 
 
 def main(argv) -> int:

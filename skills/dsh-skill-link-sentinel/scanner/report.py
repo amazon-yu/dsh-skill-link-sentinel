@@ -360,7 +360,13 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
         # log line handles the residual doubt.
         promotion = _EGRESS_PROMOTION.get(egress.verdict)
         if promotion is not None:
-            worst = promotion[1]
+            # Monotone join (I11): an egress promotion raises the floor, it
+            # must never LOWER a verdict the link audit already reached.
+            # Assignment here used to demote EXIT_BLOCK(2) to
+            # EXIT_FINDINGS(1) for undeclared-egress — caught by the P-Exit
+            # exhaustive differential property. max() keeps the four-code
+            # contract in step with independent expected_exit_code().
+            worst = max(worst, promotion[1])
     # I5 (runtime self-check): a second, independent contract computation must
     # agree with the table-driven result above. Keeping the check here (rather
     # than at the call site) means every exit_code_for caller is covered.
