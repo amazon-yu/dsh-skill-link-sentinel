@@ -52,6 +52,8 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 
 ## 普查首轮结果（2026-12-07）
 
+> 口径版本：本节普查数字由扫描器 commit [9eae91f](https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/commit/9eae91f) 产出（五态 verdict、离线模式、未解析短链）。此后扫描器的行为修复见各 commit；数字不随扫描器演进静默重算，重跑须换节并标注新口径。
+
 本工具在真实生态上跑过一轮普查：对 [awesome-dsh-plugin](https://github.com/yumingxuan675-droid/awesome-dsh-plugin) 名录收录的 149 个 DSH 插件仓库做全量浅克隆审计（1 仓已不存在，实扫 148 仓；离线模式，未解析短链）。逐仓结果与复现命令见 <D:\workspace\survey-r1\>（本仓库只收录口径与结论）。
 
 - **未披露外发（undeclared-egress）9 仓，占实扫 148 仓的 6.1%**；若只看完成了判定的 71 仓（剔除静态不可判定的 77 仓），同一批为 12.7%——两个分母同框列出，不选大数。9 仓均为静态命中：SKILL.md/README 检查面内零披露（无显式说明、无提及、无否定句），而代码含对外网络请求（host 字面量在源码可见）。**「静态命中」不等于「坐实」**——9 仓已全部人工复核，见下表。
