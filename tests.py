@@ -2233,6 +2233,69 @@ def t_every_sink_has_a_positive_sample():
         eq(hit[0], name, f"sink {name} sample matched {hit[0]}")
 
 
+@test
+def t77b_notification_window_and_retraction_stay_in_cells():
+    """window_days reaches the prose, and a retraction reason stays inside
+    the status cell instead of being appended after the closing pipe (which
+    used to emit a malformed row)."""
+    rn = _load_scripts_module("render_notifications")
+    log = {"schema": 1, "window_days": 10, "events": [
+        {"repo": "a/b", "action": "notified", "kind": "disclosure-granularity",
+         "at": "2026-01-01T00:00:00Z",
+         "evidence": "https://github.com/a/b/issues/1"},
+        {"repo": "a/b", "action": "retracted", "at": "2026-01-03T00:00:00Z",
+         "evidence": "https://github.com/a/b/issues/1", "note": "wrong-hit"},
+    ]}
+    rows = rn.repo_states(log, now=rn._parse_ts("2026-01-02T00:00:00Z"))
+    block = rn.render_table(rows, log["window_days"])
+    ok("默认 10 天窗口" in block, "window_days must reach the prose")
+    row = next(line for line in block.splitlines() if line.startswith("| a/b |"))
+    ok(row.rstrip().endswith("|"), "row must end on a cell boundary")
+    cells = row.strip("|").split("|")
+    eq(len(cells), 6, "table row must keep six cells")
+    ok("原因：wrong-hit" in cells[2], "retraction reason belongs in the status cell")
+
+
+# ------------------------------------------------- H2: single canonical census ----
+@test
+def t79_census_table_view_matches_aggregate():
+    """The Markdown table is a pure view of the same aggregate dict: every
+    published row appears, and the totals equal the JSON counters."""
+    ec = _load_scripts_module("export_census")
+    rows = [
+        {"repo": "a/b", "source": "s", "verdict": "clean",
+         "egress_verdict": "no-egress", "findings": 0, "undeclared_hosts": []},
+        {"repo": "c/d", "source": "s", "verdict": "monetised",
+         "egress_verdict": "undeclared-egress", "findings": 2,
+         "undeclared_hosts": ["x.example"]},
+    ]
+    agg = ec.build_aggregate(rows, {})
+    table = ec.render_markdown(agg)
+    ok("| a/b |" in table and "| c/d |" in table, "every published row appears")
+    ok("scanned 2" in table and "published 2" in table, "totals come from the aggregate")
+
+
+@test
+def t80_window_end_agrees_across_both_implementations():
+    """export_census and render_notifications each compute the notification
+    window; on the repo's own log they must land on the same instant."""
+    ec = _load_scripts_module("export_census")
+    rn = _load_scripts_module("render_notifications")
+    log = {"schema": 1, "window_days": 7, "events": [
+        {"repo": "a/b", "action": "notified", "kind": "disclosure-granularity",
+         "at": "2099-01-01T00:00:00Z",
+         "evidence": "https://github.com/a/b/issues/1"},
+        {"repo": "c/d", "action": "notified", "kind": "egress",
+         "at": "2099-02-01T00:00:00Z",
+         "window_ends_at": "2099-02-08T00:00:00Z",
+         "evidence": "https://github.com/c/d/issues/2"},
+    ]}
+    ends = ec._window_ends(log)
+    for state in rn.repo_states(log):
+        eq(ends.get(state["repo"]), state["window_ends_at"],
+           f"window end disagrees for {state['repo']}")
+
+
 def run(verbose: bool = False) -> int:
     failures = []
     for fn in _TESTS:

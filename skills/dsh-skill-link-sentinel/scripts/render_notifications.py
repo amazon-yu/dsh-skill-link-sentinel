@@ -34,16 +34,21 @@ START = "<!-- notifications:start -->"
 END = "<!-- notifications:end -->"
 
 ACTION_KINDS = {"notified", "responded", "no-response", "retracted"}
+STATUS_DONE = "已通知未回应"
 
-_ISSUE_URL = re.compile(
-    r"^https://github\.com/[^/\s]+/[^/\s]+/(issues|pull)/\d+$"
-)
+_ISSUE_URL = re.compile(r"^https://github\.com/[^/\s]+/[^/\s]+/(issues|pull)/\d+$")
 _MESSAGE_ID = re.compile(r"^<[^@\s]+@[^@\s]+>$")
 _COMMIT_SHA = re.compile(r"^[0-9a-f]{7,40}$")
+_REPO = re.compile(r"^[^/\s]+/[^/\s]+$")
 
 
 def _parse_ts(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _is_evidence(value: str) -> bool:
+    return bool(_ISSUE_URL.match(value) or _MESSAGE_ID.match(value)
+                or _COMMIT_SHA.match(value))
 
 
 def _validate(log: dict) -> list[str]:
@@ -59,70 +64,59 @@ def _validate(log: dict) -> list[str]:
         if action not in ACTION_KINDS:
             errors.append(f"{where}: unknown action {action!r}")
         repo = ev.get("repo", "")
-        if not re.match(r"^[^/\s]+/[^/\s]+$", repo):
+        if not _REPO.match(repo):
             errors.append(f"{where}: repo must be owner/name, got {repo!r}")
         try:
             _parse_ts(ev["at"])
         except (KeyError, ValueError):
             errors.append(f"{where}: 'at' missing or not ISO-8601")
-        evidence = ev.get("evidence", "")
-        if not (
-            _ISSUE_URL.match(evidence)
-            or _MESSAGE_ID.match(evidence)
-            or _COMMIT_SHA.match(evidence)
-        ):
+        if not _is_evidence(ev.get("evidence", "")):
             errors.append(
                 f"{where}: evidence must be an issue/PR URL, a Message-ID "
-                f"like <id@host>, or a commit SHA — got {evidence!r}"
-            )
+                f"like <id@host>, or a commit SHA -- got {ev.get('evidence', '')!r}")
     return errors
 
 
 def repo_states(log: dict, now: datetime | None = None) -> list[dict]:
     """Fold the event log into one current row per repository."""
     now = now or datetime.now(timezone.utc)
-    window_days = log.get("window_days", 7)
+    days = log.get("window_days", 7)
     rows: dict[str, dict] = {}
     for ev in log.get("events", []):
         row = rows.setdefault(ev["repo"], {"repo": ev["repo"]})
-        at = _parse_ts(ev["at"])
         action = ev["action"]
         if action == "notified":
-            ends = at.timestamp() + window_days * 86400
-            row["notified_at"] = ev["at"]
-            row["window_ends_at"] = datetime.fromtimestamp(
-                ends, tz=timezone.utc
-            ).strftime("%Y-%m-%dT%H:%M:%SZ")
-            row["evidence"] = ev.get("evidence", "")
-            row["kind"] = ev.get("kind", "")
-            row["open"] = ends > now.timestamp()
+            ends = _parse_ts(ev["at"]).timestamp() + days * 86400
+            row.update(
+                notified_at=ev["at"],
+                window_ends_at=datetime.fromtimestamp(
+                    ends, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                evidence=ev.get("evidence", ""), kind=ev.get("kind", ""),
+                open=ends > now.timestamp())
         elif action == "responded":
-            row["open"] = False
-            row["status"] = "已回应"
-            row["evidence"] = ev.get("evidence", row.get("evidence", ""))
+            row.update(open=False, status="已回应",
+                       evidence=ev.get("evidence", row.get("evidence", "")))
         elif action == "no-response":
-            row["open"] = False
-            row["status"] = "已通知未回应"
+            row.update(open=False, status=STATUS_DONE)
         elif action == "retracted":
-            row["open"] = False
-            row["status"] = "已撤回"
-            row["retract_reason"] = ev.get("note", ev.get("reason", ""))
+            row.update(open=False, status="已撤回",
+                       retract_reason=ev.get("note", ev.get("reason", "")))
     out = []
     for row in rows.values():
         if "status" not in row:
-            row["status"] = "窗口中" if row.get("open") else "已通知未回应"
+            row["status"] = "窗口中" if row.get("open") else STATUS_DONE
         out.append(row)
     out.sort(key=lambda r: r["repo"])
     return out
 
 
-def render_table(rows: list[dict]) -> str:
+def render_table(rows: list[dict], window_days: int = 7) -> str:
     lines = [
-        "<!-- notifications:start -->",
+        START,
         "## 仓主通知状态",
         "",
         "扫描命中经人工复核后，坐实或披露粒度类结论先开 issue 通知仓主，",
-        f"默认 {7} 天窗口；窗口内逐仓处理，沉默不扣押其他仓的发布。",
+        f"默认 {window_days} 天窗口；窗口内逐仓处理，沉默不扣押其他仓的发布。",
         "事件日志 append-only：撤回也留记录（带原因），证据只认 issue/PR 链接、",
         "邮件 Message-ID、commit SHA 三种。日志：`docs/notifications.json`，",
         "本表由 `skills/dsh-skill-link-sentinel/scripts/render_notifications.py` 渲染。",
@@ -130,39 +124,29 @@ def render_table(rows: list[dict]) -> str:
         "| 仓库 | 结论类型 | 状态 | 证据 | 通知时间 | 窗口至 |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
+    if not rows:
+        lines.append("| （尚无已通知仓库） | - | - | - | - | - |")
     for r in rows:
-        kind = r.get("kind", "-")
-        status = r.get("status", "-")
         ev = r.get("evidence", "-")
         if ev and ev != "-":
             ev = f"[issue]({ev})" if _ISSUE_URL.match(ev) else f"`{ev}`"
-        notified = (r.get("notified_at") or "-")[:10]
-        ends = (r.get("window_ends_at") or "-")[:10]
-        line = f"| {r['repo']} | {kind} | {status} | {ev} | {notified} | {ends} |"
+        status = r.get("status", "-")
         if r.get("retract_reason"):
-            line += f"（撤回原因：{r['retract_reason']}）"
-        lines.append(line)
-    if len(rows) == 0:
-        lines.append("| （尚无已通知仓库） | - | - | - | - | - |")
-    lines.append("")
-    lines.append("<!-- notifications:end -->")
+            status = f"{status}（原因：{r['retract_reason']}）"
+        lines.append(f"| {r['repo']} | {r.get('kind', '-')} | {status} | {ev or '-'} "
+                     f"| {(r.get('notified_at') or '-')[:10]} "
+                     f"| {(r.get('window_ends_at') or '-')[:10]} |")
+    lines += ["", END]
     return "\n".join(lines)
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--check",
-        action="store_true",
-        help="verify README matches the log instead of rewriting it",
-    )
-    parser.add_argument(
-        "--readme",
-        type=Path,
-        default=README_PATH,
-        help="README path (default: repo root)",
-    )
-    args = parser.parse_args(argv)
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true",
+                    help="verify README matches the log instead of rewriting it")
+    ap.add_argument("--readme", type=Path, default=README_PATH,
+                    help="README path (default: repo root)")
+    args = ap.parse_args(argv)
 
     if not LOG_PATH.exists():
         sys.stderr.write(f"missing log: {LOG_PATH}\n")
@@ -175,18 +159,13 @@ def main(argv: list[str]) -> int:
         return 3
 
     rows = repo_states(log)
-    block = render_table(rows)
-
+    block = render_table(rows, log.get("window_days", 7))
     text = args.readme.read_text(encoding="utf-8")
     if START not in text or END not in text:
         sys.stderr.write(
-            f"README is missing {START} / {END} markers; add them once, then rerun\n"
-        )
+            f"README is missing {START} / {END} markers; add them once, then rerun\n")
         return 3
-    pre = text[: text.index(START)]
-    post = text[text.index(END) + len(END):]
-    updated = pre + block + post
-
+    updated = text[: text.index(START)] + block + text[text.index(END) + len(END):]
     if args.check:
         if updated == text:
             print("notifications table in sync")

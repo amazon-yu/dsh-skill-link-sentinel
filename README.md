@@ -56,6 +56,8 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 
 本工具在真实生态上跑过一轮普查：对 [awesome-dsh-plugin](https://github.com/yumingxuan675-droid/awesome-dsh-plugin) 名录收录的 149 个 DSH 插件仓库做全量浅克隆审计（1 仓已不存在，实扫 148 仓；离线模式，未解析短链）。逐仓结果与复现命令见 <D:\workspace\survey-r1\>（本仓库只收录口径与结论）。
 
+发布口径只有一个源：`scripts/export_census.py` 从逐仓 results 生成一份 JSON 聚合，`--md` 再从**同一个 dict** 派生人类可读表——两份输出不可能对不上。`survey.py` 的 `summary.json`/`summary.md` 是单次运行的诊断快照，每次跑都会被覆盖，不作为发布数字。
+
 - **未披露外发（undeclared-egress）9 仓，占实扫 148 仓的 6.1%**；若只看完成了判定的 71 仓（剔除静态不可判定的 77 仓），同一批为 12.7%——两个分母同框列出，不选大数。9 仓均为静态命中：SKILL.md/README 检查面内零披露（无显式说明、无提及、无否定句），而代码含对外网络请求（host 字面量在源码可见）。**「静态命中」不等于「坐实」**——9 仓已全部人工复核，见下表。
 - clean 60 仓（40.5%）、unresolved 80 仓（54.1%）——「未披露 / 干净 / 不可判定」三个 verdict 永远同框，本文档只引用带分母的完整分布。
 - 80 个 unresolved 中 77 个来自外发审计的 unknown-incomplete：69 仓因结构性 finding 无端点字面量、3 仓因文件读取错误、5 仓两者叠加（重叠计数，1 仓带 client 别名 `alias_present` 标注）。主因是本工具对「端点不写在源码里」的形态不猜——这是工具边界，不是生态异常。
@@ -412,7 +414,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py          # 119 个用例，从仓库根运行
+python tests.py          # 122 个用例，从仓库根运行
 ```
 
 覆盖提取器（嵌套图片链接、行内代码、占位符、示例域名）、参数三层分类、tier 决策、provenance 引用链、finding 矩阵与退出码、L2 表加载、五态披露判定（explicit 配对 / mention 上溯 / 否定降级 / 裸域陷阱 / PSL 断桥）、端到端全流程。

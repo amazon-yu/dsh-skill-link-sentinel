@@ -23,6 +23,12 @@ per egress verdict, with a per-repo table in which held repos appear as
   * every verdict count equals the number of rows carrying it,
     including the held placeholder rows (they carry verdict "held").
 
+This is the canonical publication aggregation. ``survey.py``'s
+summary.json/summary.md are raw per-run diagnostics and get overwritten on
+every run; they are not publication data and must not be quoted.
+``--md`` prints a human table derived from the same aggregate dict, so the
+JSON and the table cannot disagree (one source, two views).
+
 Network snapshot mode (--network, ruling R3 topic 4)
 ----------------------------------------------------
 Wraps the same aggregate in a provenance shell for publication at
@@ -176,6 +182,33 @@ def build_aggregate(rows: List[Dict[str, Any]], log: Dict[str, Any]) -> Dict[str
     return aggregate
 
 
+def render_markdown(aggregate: Dict[str, Any]) -> str:
+    """One human table, derived from the same dict the JSON is built from.
+
+    This is a view, not a second aggregation: every number below is read off
+    ``aggregate`` so the table and the JSON can never disagree.
+    """
+    lines = [
+        "## 普查聚合（canonical）",
+        "",
+        f"scanned {aggregate['scanned']} / published {aggregate['published']}"
+        f" / held {aggregate['held']}",
+        "",
+        "| verdict | count |",
+        "| --- | --- |",
+    ]
+    lines += [f"| {k} | {v} |" for k, v in aggregate["verdict_distribution"].items()]
+    lines += ["", "| egress_verdict | count |", "| --- | --- |"]
+    lines += [f"| {k} | {v} |" for k, v in aggregate["egress_distribution"].items()]
+    lines += ["", "| repo | verdict | egress_verdict | findings |",
+              "| --- | --- | --- | --- |"]
+    lines += [f"| {r['repo']} | {r['verdict']} | {r['egress_verdict']} | {r['findings']} |"
+              for r in aggregate["repos"]]
+    for r in aggregate["pending_notification"]:
+        lines.append(f"| {r['repo']} | {PENDING} | {PENDING} | - |")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.splitlines()[0])
     ap.add_argument("--results", type=Path, required=True,
@@ -188,6 +221,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="wrap the aggregate in a network snapshot shell (snapshot_at + "
                          "non-reproducibility note + provenance{tool, commit}) for publication at "
                          "census/current/network/snapshot.json; the aggregate itself is unchanged")
+    ap.add_argument("--md", action="store_true",
+                    help="emit the Markdown table view instead of the aggregate JSON "
+                         "(same numbers, one canonical source)")
     args = ap.parse_args(argv)
 
     if not args.results.is_dir():
@@ -218,7 +254,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "results": aggregate,
         }
 
-    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    text = (render_markdown(aggregate) if args.md
+            else json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text, encoding="utf-8")
