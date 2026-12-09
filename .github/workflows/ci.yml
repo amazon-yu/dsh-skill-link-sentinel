@@ -17,12 +17,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
         python-version: ["3.10", "3.15"]
         exclude:
-          # Avoid doubling macOS arm64 hosted-runner queue contention while
-          # keeping full 3.10 + 3.15 matrix on Linux/Windows and macOS on 3.15.
-          - os: macos-latest
+          # Use macos-15-intel to avoid GitHub's macOS arm64 runner capacity
+          # queue timeouts, and run one macOS cell alongside full Linux/Windows.
+          - os: macos-15-intel
             python-version: "3.10"
     runs-on: ${{ matrix.os }}
     steps:
