@@ -7,7 +7,18 @@
 
 English | [简体中文](README.md)
 
-Static auditor for `SKILL.md` repositories and DSH plugins. It checks two things: affiliate/commission links (separated from harmless UTM tags), and whether outbound hosts in code are disclosed in repository docs (`--audit-egress`). Not a malware/prompt-injection scanner (use SkillSpector) and not a dead-link checker (use lychee).
+Static auditor for `SKILL.md` repositories and DSH plugins, built for pre-install review and CI gates.
+
+## What It Checks
+
+Manual review of third-party skills routinely misses two things: affiliate shortlinks like `amzn.to/abc` carry no query string yet monetise the link while `utm_source=` tags are noisy and harmless; and scripts that read local files and post to remote hosts often leave those hosts out of the docs.
+
+`dsh-skill-link-sentinel` enforces a **disclosure standard (not a malware standard)** to answer two questions:
+
+1. **Affiliate and commission links**: flags commission parameters, affiliate shortlinks, and monetised URLs inside executable code blocks; `utm_*`, `gclid`, and `fbclid` are counted only.
+2. **Outbound host disclosure** (`--audit-egress`): extracts outbound hosts contacted by code and checks whether repository docs name them.
+
+Out of scope: malware or prompt-injection scanning (use SkillSpector), and dead-link probing (use lychee).
 
 ## Install & Run
 
@@ -64,12 +75,12 @@ dsh-skill-link-sentinel [root]
 
 | Code | Meaning |
 | --- | --- |
-| `0` | No actionable link findings (UTM ignored); all egress disclosed when `--audit-egress` is set |
-| `1` | Findings below `--fail-on` gate: weak attribution, vendored links, offline unresolved shortlinks, plain `code_block_exec`, or `undeclared-egress` |
-| `2` | At least one link finding reached `--fail-on` (default `warn`; `--fail-on low` trips on `note`) |
-| `3` | Audit incomplete (not a pass): unreadable/oversize file, 20k-file walk cap, broken config JSON, unresolved/budget-exhausted online shortlink, or `unknown-incomplete` |
+| **0** | No actionable link findings (UTM ignored); all egress disclosed when `--audit-egress` is set |
+| **1** | Findings below `--fail-on` gate: weak attribution, vendored links, offline unresolved shortlinks, plain `code_block_exec`, or `undeclared-egress` |
+| **2** | At least one link finding reached `--fail-on` (default `warn`; `--fail-on low` trips on `note`) |
+| **3** | Audit incomplete (not a pass): unreadable/oversize file, 20k-file walk cap, broken config JSON, unresolved/budget-exhausted online shortlink, or `unknown-incomplete` |
 
-`--fail-on` applies to link findings only. A repo can report `summary.findings=0` and exit `1` for `undeclared-egress`. `declared-mention` exits `0` with one `::warning::` on stderr.
+**`--fail-on` applies to link findings only**: a repo can report `summary.findings=0` and exit `1` for `undeclared-egress`. `declared-mention` exits `0` with one `::warning::` on stderr.
 
 ## Grading & Counts
 
@@ -91,7 +102,7 @@ dsh-skill-link-sentinel [root]
 - Offline by default. Network calls happen only with `--resolve-shortlinks`, with per-hop SSRF checks (blocking private/loopback/`169.254.169.254` and non-80/443/8080/8443 ports).
 - Egress audit matches literal sinks only (authoritative table in `scanner/egress_probe.py`, synced to `SKILL.md` and verified in tests). No type inference: exercised client aliases (`client = requests.Session()`) degrade to `unknown-incomplete` (exit `3`); `getattr`, `exec`, concatenated hosts, and binaries are out of scope.
 - Built-in exemptions (`data/exemptions.json`: W3C/schema/MDN and RFC 2606 placeholders) are counted in `excluded_exempt` and bound to a sibling `exemptions.json` via `exemptions_sha`.
-- Census round-1 review, I1 declaration lint, and benchmark notes: [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md) and [docs/declaration-lint.md](docs/declaration-lint.md).
+- Census round-1 review, I1 declaration lint, benchmark notes, and owner notification log: [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md), [docs/declaration-lint.md](docs/declaration-lint.md), and [docs/notifications.md](docs/notifications.md).
 
 ## Architecture & Tests
 
@@ -108,7 +119,3 @@ python tests.py                   # 141 unit and integration tests (stdlib only)
 python property_tests/main.py     # 21 property and exhaustive checks (requires hypothesis)
 python probe_exit.py              # 13 exit-code and verdict probes
 ```
-
-## Owner Notifications
-
-Public owner-notification log for census advisories is maintained in [docs/notifications.json](docs/notifications.json) and rendered into [README.md](README.md) by `scripts/render_notifications.py`.

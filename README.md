@@ -7,7 +7,18 @@
 
 简体中文 | [English](README.en.md)
 
-静态审计 `SKILL.md` 目录树与 DSH 插件，做两件事：识别返佣/联盟链接（区分无害的 UTM 统计参数），以及核验代码外发域名是否在仓库文档里点名披露（`--audit-egress`）。不做恶意代码/提示注入扫描（用 SkillSpector），也不做普通死链探活（用 lychee）。
+面向 `SKILL.md` 仓库与 DSH 插件的静态审计器，用于安装前检查和 CI 门禁。
+
+## 它检测什么
+
+装第三方 skill 时，肉眼看仓库容易踩两类坑：`amzn.to/abc` 路径干净但整条链接用于返佣，而满地 `utm_source=` 其实不赚钱；或者代码读取本地文件后发往远端接口，README 却只字未提目标主机。
+
+`dsh-skill-link-sentinel` 按**披露标准（不是恶意标准）**回答两个问题：
+
+1. **返佣与联盟链接**：识别带返佣参数的链接、联盟短链与可执行代码块里的变现 URL；普通 `utm_*`/`gclid`/`fbclid` 只进统计，不告警。
+2. **代码外发披露核验**（`--audit-egress`）：提取代码里的网络调用目标主机，逐一核对是否已在仓库文档中点名。
+
+不在覆盖范围内：不做恶意代码或提示注入扫描（用 SkillSpector），也不做普通死链探活（用 lychee）。
 
 ## 安装与运行
 
@@ -64,12 +75,12 @@ dsh-skill-link-sentinel [root]
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 无需要报告的项（UTM 噪音不计）；开了 `--audit-egress` 时外发已全部声明 |
-| `1` | 有发现但未触及 `--fail-on` 闸门：弱归因、未引用文档里的链接、离线未解析短链、普通 `code_block_exec`，或 `undeclared-egress` |
-| `2` | 至少一条链接发现达到 `--fail-on` 闸门（默认 `warn`；`--fail-on low` 时 `note` 也退 2） |
-| `3` | 审计未完成（不是通过）：文件不可读/超 2MB、命中 2 万文件上限、坏配置表、在线短链未解析/耗尽预算，或 `unknown-incomplete` |
+| **0** | 无需要报告的项（UTM 噪音不计）；开了 `--audit-egress` 时外发已全部声明 |
+| **1** | 有发现但未触及 `--fail-on` 闸门：弱归因、未引用文档里的链接、离线未解析短链、普通 `code_block_exec`，或 `undeclared-egress` |
+| **2** | 至少一条链接发现达到 `--fail-on` 闸门（默认 `warn`；`--fail-on low` 时 `note` 也退 2） |
+| **3** | 审计未完成（不是通过）：文件不可读/超 2MB、命中 2 万文件上限、坏配置表、在线短链未解析/耗尽预算，或 `unknown-incomplete` |
 
-`--fail-on` 只约束链接发现，不约束外发审计；仓库可以 `summary.findings=0` 但因 `undeclared-egress` 退 1。`declared-mention` 退 0，并在 stderr 打印一条 GitHub Actions `::warning::`。
+**`--fail-on` 只约束链接发现，不约束外发审计**：仓库可以 `summary.findings=0` 但因 `undeclared-egress` 退 1。`declared-mention` 退 0，并在 stderr 打印一条 GitHub Actions `::warning::`。
 
 ## 严重度与计数口径
 
@@ -91,7 +102,7 @@ dsh-skill-link-sentinel [root]
 - 默认完全离线；仅 `--resolve-shortlinks` 联网，逐跳做 SSRF 预检（拦截私网、回环、`169.254.169.254` 及非 80/443/8080/8443 端口）。
 - 外发审计仅扫字面量 sink（清单由 `scanner/egress_probe.py` 派生到 `SKILL.md` 并由单测双向校验），不做类型推断；对 `client = requests.Session()` 这类已调用别名降级为 `unknown-incomplete` 退 3，不覆盖 `getattr`/`exec`/动态拼接域名/原生二进制。
 - `data/exemptions.json` 内置 W3C/schema/MDN 与 RFC 2606 占位域，命中项记录在 `excluded_exempt` 与报告同目录 `exemptions.json`（由 `exemptions_sha` 绑定）。
-- 148 仓普查复核、I1 声明 lint 与性能实测记录见 [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md) 与 [docs/declaration-lint.md](docs/declaration-lint.md)。
+- 148 仓普查复核、I1 声明 lint、性能实测与仓主通知台账见 [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md)、[docs/declaration-lint.md](docs/declaration-lint.md) 与 [docs/notifications.md](docs/notifications.md)。
 
 ## 目录结构与测试
 
@@ -108,18 +119,3 @@ python tests.py                   # 141 项单元与集成测试（仅标准库�
 python property_tests/main.py     # 21 项属性与穷举测试（需 pip install hypothesis）
 python probe_exit.py              # 13 场景退出码与 verdict 探针
 ```
-
-<!-- notifications:start -->
-## 仓主通知状态
-
-扫描命中经人工复核后，坐实或披露粒度类结论先开 issue 通知仓主，
-默认 7 天窗口；窗口内逐仓处理，沉默不扣押其他仓的发布。
-事件日志 append-only：撤回也留记录（带原因），证据只认 issue/PR 链接、
-邮件 Message-ID、commit SHA 三种。日志：`docs/notifications.json`，
-本表由 `scripts/render_notifications.py` 渲染。
-
-| 仓库 | 结论类型 | 状态 | 证据 | 通知时间 | 窗口至 |
-| --- | --- | --- | --- | --- | --- |
-| GeekRicardo/claude-in-dsh | disclosure-granularity | 窗口中 | [issue](https://github.com/GeekRicardo/claude-in-dsh/issues/1) | 2026-12-07 | 2026-12-14 |
-
-<!-- notifications:end -->

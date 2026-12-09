@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the README notification-status table from docs/notifications.json.
+"""Render the notification-status table in docs/notifications.md from docs/notifications.json.
 
 The notification log is append-only: every state change (notified, responded,
 no-response, retracted) is a new event, never an edit or deletion. Retraction
@@ -11,9 +11,9 @@ Usage:
     python scripts/render_notifications.py [--check]
 
 Default mode rewrites the block between the ``notifications:start`` and
-``notifications:end`` markers in README.md. ``--check`` only verifies that the
-README block already matches the log (exit 1 on drift), so CI can pin them
-together later.
+``notifications:end`` markers in docs/notifications.md. ``--check`` only
+verifies that the rendered block already matches the log (exit 1 on drift),
+so CI can pin them together later.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent
 LOG_PATH = REPO_ROOT / "docs" / "notifications.json"
-README_PATH = REPO_ROOT / "README.md"
+README_PATH = REPO_ROOT / "docs" / "notifications.md"
 
 START = "<!-- notifications:start -->"
 END = "<!-- notifications:end -->"
@@ -152,9 +152,9 @@ def render_table(rows: list[dict], window_days: int = 7) -> str:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true",
-                    help="verify README matches the log instead of rewriting it")
+                    help="verify target doc matches the log instead of rewriting it")
     ap.add_argument("--readme", type=Path, default=README_PATH,
-                    help="README path (default: repo root)")
+                    help="target markdown path (default: docs/notifications.md)")
     args = ap.parse_args(argv)
 
     if not LOG_PATH.exists():
