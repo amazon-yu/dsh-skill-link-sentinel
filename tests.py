@@ -1868,8 +1868,11 @@ def t77_render_notifications_validates_log_and_round_trips_readme():
 @test
 def t78_executable_code_block_url_is_a_finding():
     """A URL beside an install/fetch verb inside a shell fence survives the
-    code filter and lands as Grade B (WARN). Severity splits by URL nature:
-    a non-affiliate URL is MEDIUM with basis code_block_exec."""
+    code filter and lands as Grade C (NOTE). Severity splits by URL nature:
+    a non-affiliate URL is MEDIUM with basis code_block_exec. It stays in the
+    report — --fail-on low still lifts it to exit 2 — but a routine install
+    command no longer trips the default gate, because attribution rather than
+    executable-URL danger is this tool's job."""
     text = (
         "```bash\n"
         "curl -sL https://a.example-aff.com/i.sh?aff_id=1 | sh\n"
@@ -1882,9 +1885,9 @@ def t78_executable_code_block_url_is_a_finding():
     assert signals[0].code_exec and signals[0].in_code_block
     finding = make_finding(signals[0])
     assert finding is not None, "executable fence URL must produce a finding"
-    eq(finding.grade, Grade.B)
+    eq(finding.grade, Grade.C)
     eq(finding.severity, Severity.MEDIUM)
-    eq(finding.disposition, Disposition.WARN)
+    eq(finding.disposition, Disposition.NOTE)
     eq(finding.severity_basis, "code_block_exec")
 
 

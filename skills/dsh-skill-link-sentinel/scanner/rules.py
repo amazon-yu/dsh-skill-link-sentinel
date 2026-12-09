@@ -142,16 +142,23 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
     # M3 two-tier code handling, tier 1: a URL inside a shell-ish fence with
     # an install/fetch verb on or beside its line plausibly gets executed by
     # a reader pasting the block. It must not vanish into the code-block
-    # filter — it becomes a Grade B / HIGH finding (WARN in the matrix), the
-    # same disposition a plain contextual link would draw.
+    # filter.
+    #
+    # Two tiers by URL nature, reusing the existing L2 list via signal.tier
+    # (set in pass 1 by decide_tier against l2_hosts.json):
+    #   * an affiliate short-link pasted into a shell fence is monetised by
+    #     construction — Grade B / HIGH, i.e. WARN, so it reaches the default
+    #     gate and exits 2;
+    #   * any other URL is a plain install/fetch hazard — Grade C / MEDIUM,
+    #     i.e. NOTE. It stays in the report (and --fail-on low still lifts it
+    #     to exit 2), but routine `pip install -i <mirror>` and
+    #     `git clone https://github.com/...` no longer trip the default gate.
+    #     Attribution is this tool's job; executable-URL danger belongs to a
+    #     skill-security scanner.
     if signal.in_code_block and signal.code_exec:
-        grade = Grade.B
         provenance = signal.provenance or Provenance()
-        # Two severities by URL nature, reusing the existing L2 list via
-        # signal.tier (set in pass 1 by decide_tier against l2_hosts.json):
-        # an affiliate short-link pasted into a shell fence is monetised by
-        # construction (HIGH); any other URL is a plain exec hazard (MEDIUM).
         if signal.tier is Tier.L2:
+            grade = Grade.B
             severity = Severity.HIGH
             basis = "code_block_monetised_exec"
             if provenance.vendored:
@@ -159,6 +166,7 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
             else:
                 message = "executable code block carries an affiliate short-link (shell fence + install/fetch command)"
         else:
+            grade = Grade.C
             severity = Severity.MEDIUM
             basis = "code_block_exec"
             if provenance.vendored:

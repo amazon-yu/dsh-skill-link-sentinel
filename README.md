@@ -347,7 +347,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
 - `strong_commission_param` —— 参数名本身就是返佣参数
 - `affiliate_shortlink_host` —— 主机是返佣短链，查询串干净也算
 - `code_block_monetised_exec` —— 变现短链出现在可执行代码块（shell 围栏 + 安装/拉取动词）里，HIGH
-- `code_block_exec` —— 普通可执行代码块里的链接照常入账（`tier` 决定档位）
+- `code_block_exec` —— 普通可执行代码块里的链接照常入账，MEDIUM / NOTE（不触默认闸门；`--fail-on low` 仍可提到 2）
 - `strong_commission_param+referenced_doc_hop1` —— 该链接出现在被 `SKILL.md` 引用的文档里
 - `...+ssrf_blocked` —— 解析被 SSRF 预检拦下
 
@@ -373,7 +373,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
 4. 占位符
 5. 示例 / 保留域名
 
-代码块不是无脑豁免区，分两档：**可执行代码块**（围栏标注 shell/bash/cmd/powershell 语言，或围栏内 URL 与 `curl`/`wget`/`npm i`/`pip install`/`git clone` 等安装、拉取动词同行或紧邻）里的 URL 照常进 finding——读者会原样粘贴执行，URL 是真会连的；**提及性代码块**（示例、文档片段）里的 URL 视为文字引用，掩掉不计。变现短链混进安装命令属于高置信信号（`code_block_monetised_exec`），普通 URL 在可执行块里次之（`code_block_exec`）。
+代码块不是无脑豁免区，分两档：**可执行代码块**（围栏标注 shell/bash/cmd/powershell 语言，或围栏内 URL 与 `curl`/`wget`/`npm i`/`pip install`/`git clone` 等安装、拉取动词同行或紧邻）里的 URL 照常进 finding——读者会原样粘贴执行，URL 是真会连的；**提及性代码块**（示例、文档片段）里的 URL 视为文字引用，掩掉不计。变现短链混进安装命令属于高置信信号（`code_block_monetised_exec`，HIGH / WARN，默认触闸门）；普通 URL 在可执行块里次之（`code_block_exec`，MEDIUM / NOTE，照常留痕但不阻断默认 CI）。
 
 第 3 条有个必须显式处理的构造：`[![badge](https://img.shields.io/x.svg)](https://amzn.to/abc123)` 是一个图片链接套着另一个链接。内层图片按规则丢弃，**外层 href 照常分析**——反过来把整个构造当图片丢掉，就会静默漏掉真实返佣链接，这正是本模块早期版本的 bug。
 
