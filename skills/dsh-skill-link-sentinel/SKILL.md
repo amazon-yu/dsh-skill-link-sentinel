@@ -174,13 +174,13 @@ reported independently.
 `"egress": null` in the JSON means the audit did not run — it never means "no
 egress found". Do not read a missing block as a clean result.
 
-Sink coverage: the detection table in `scanner/egress.py` (`_SINKS`) is the
+Sink coverage: the detection table in `scanner/egress_probe.py` (`_SINKS`) is the
 single source of truth — the list below is generated from it, and `tests.py`
 fails in both directions if code and docs disagree, so coverage can neither
 silently grow nor silently shrink. Four language families: JS/TS, Python,
 shells, and Go. Every sink listed is first-class and regression-tested.
 
-<!-- SINKS:BEGIN generated from scanner/egress.py _SINKS - do not edit -->
+<!-- SINKS:BEGIN generated from scanner/egress_probe.py _SINKS - do not edit -->
 
 | family | sink | pattern |
 | --- | --- | --- |

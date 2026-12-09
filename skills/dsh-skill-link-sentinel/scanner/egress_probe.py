@@ -83,7 +83,7 @@ SINK_FAMILIES: Dict[str, str] = {
 }
 
 FAMILY_TITLES: Dict[str, str] = {"js": "JS/TS", "py": "Python", "sh": "shell", "go": "Go"}
-SINK_DOC_BEGIN = "<!-- SINKS:BEGIN generated from scanner/egress.py _SINKS - do not edit -->"
+SINK_DOC_BEGIN = "<!-- SINKS:BEGIN generated from scanner/egress_probe.py _SINKS - do not edit -->"
 SINK_DOC_END = "<!-- SINKS:END -->"
 
 
