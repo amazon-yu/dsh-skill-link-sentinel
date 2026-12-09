@@ -17,25 +17,30 @@ classifiers = [
 ]
 
 [project.scripts]
-dsh-skill-link-sentinel = "scanner.main:main"
+dsh-skill-link-sentinel = "dsh_skill_link_sentinel.scanner.main:main"
 
 # Test-only: the property suite (property_tests/) needs hypothesis; the
 # runtime tool itself is stdlib-only.
 [project.optional-dependencies]
 dev = ["hypothesis>=6"]
 
+# Namespace the installed wheel under `dsh_skill_link_sentinel` so `pip install .`
+# never drops a bare top-level `scanner/` or `data/` into global site-packages,
+# while preserving `skills/dsh-skill-link-sentinel/{scanner,data}` in-place for
+# DSH skill directory deployments.
 [tool.setuptools]
-package-dir = { "" = "skills/dsh-skill-link-sentinel" }
-packages = ["scanner"]
+packages = ["dsh_skill_link_sentinel", "dsh_skill_link_sentinel.scanner"]
 
-# severity-map.json / registered-domains.json are imported at module load
-# (egress.py) and the loader hard-fails on a missing table, so they must ship
-# in the wheel next to scanner/ (../data relative to the package).
-# exemptions.json is the built-in exemption table (exemptions.py): the scanner
-# degrades to verdict=error when it is unreadable, so it ships too.
+[tool.setuptools.package-dir]
+dsh_skill_link_sentinel = "skills/dsh-skill-link-sentinel"
+"dsh_skill_link_sentinel.scanner" = "skills/dsh-skill-link-sentinel/scanner"
+
 [tool.setuptools.package-data]
-scanner = [
-    "../data/severity-map.json",
-    "../data/registered-domains.json",
-    "../data/exemptions.json",
+dsh_skill_link_sentinel = [
+    "data/exemptions.json",
+    "data/l2_hosts.json",
+    "data/public_suffixes.json",
+    "data/registered-domains.json",
+    "data/severity-map.json",
+    "SKILL.md",
 ]

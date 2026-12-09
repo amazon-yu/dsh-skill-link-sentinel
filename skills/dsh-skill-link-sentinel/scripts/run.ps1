@@ -4,21 +4,17 @@
 
 .DESCRIPTION
   Resolves Python in this order: SKILL_LINK_SENTINEL_PYTHON, `py -3`, `python3`,
-  `python`. Forwards every remaining argument to `python -m scanner`.
+  `python`. Delegates to `scripts\run.py` without changing the caller's working
+  directory so relative scan roots (`.`, `.\target`) and `--json out.json`
+  resolve against the caller's cwd.
   Exits with the scanner's own exit code (0 clean / 1 warn / 2 block / 3 error).
 
 .EXAMPLE
   scripts\run.ps1 .
   scripts\run.ps1 --json report.json --fail-on block .\target-skill
 #>
-[CmdletBinding()]
-param(
-  [Parameter(ValueFromRemainingArguments = $true)]
-  [string[]] $Arguments
-)
-
 $ErrorActionPreference = 'Stop'
-$skillRoot = Split-Path -Parent $PSScriptRoot
+$runPy = Join-Path $PSScriptRoot 'run.py'
 
 function Resolve-Python {
   if ($env:SKILL_LINK_SENTINEL_PYTHON) {
@@ -48,10 +44,5 @@ function Resolve-Python {
 }
 
 $python = Resolve-Python
-Push-Location -LiteralPath $skillRoot
-try {
-  & $python.File @($python.Args + @('-m', 'scanner') + $Arguments)
-  exit $LASTEXITCODE
-} finally {
-  Pop-Location
-}
+& $python.File @($python.Args + @($runPy) + $args)
+exit $LASTEXITCODE

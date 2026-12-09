@@ -101,7 +101,7 @@ dsh-skill-link-sentinel [root]
 
 - Offline by default. Network calls happen only with `--resolve-shortlinks`, with per-hop SSRF checks (blocking private/loopback/`169.254.169.254` and non-80/443/8080/8443 ports).
 - Egress audit matches literal sinks only (authoritative table in `scanner/egress_probe.py`, synced to `SKILL.md` and verified in tests). No type inference: exercised client aliases (`client = requests.Session()`) degrade to `unknown-incomplete` (exit `3`); `getattr`, `exec`, concatenated hosts, and binaries are out of scope.
-- Built-in exemptions (`data/exemptions.json`: W3C/schema/MDN and RFC 2606 placeholders) are counted in `excluded_exempt` and bound to a sibling `exemptions.json` via `exemptions_sha`.
+- Built-in exemptions (`data/exemptions.json`: W3C/schema/MDN and RFC 2606 placeholders) are counted in `excluded_exempt` and bound to a sibling `<report>.exemptions.json` via `exemptions_sha`.
 - Census round-1 review, I1 declaration lint, benchmark notes, and owner notification log: [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md), [docs/declaration-lint.md](docs/declaration-lint.md), and [docs/notifications.md](docs/notifications.md).
 
 ## Architecture & Tests
@@ -115,7 +115,7 @@ dsh-skill-link-sentinel [root]
 Repo-level census/lint scripts live in `scripts/`, and property/report verifiers live in `property_tests/` (not packaged into the installed skill).
 
 ```bash
-python tests.py                   # 141 unit and integration tests (stdlib only)
+python tests.py                   # 144 unit and integration tests (stdlib only)
 python property_tests/main.py     # 21 property and exhaustive checks (requires hypothesis)
 python probe_exit.py              # 13 exit-code and verdict probes
 ```

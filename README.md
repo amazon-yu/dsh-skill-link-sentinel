@@ -101,7 +101,7 @@ dsh-skill-link-sentinel [root]
 
 - 默认完全离线；仅 `--resolve-shortlinks` 联网，逐跳做 SSRF 预检（拦截私网、回环、`169.254.169.254` 及非 80/443/8080/8443 端口）。
 - 外发审计仅扫字面量 sink（清单由 `scanner/egress_probe.py` 派生到 `SKILL.md` 并由单测双向校验），不做类型推断；对 `client = requests.Session()` 这类已调用别名降级为 `unknown-incomplete` 退 3，不覆盖 `getattr`/`exec`/动态拼接域名/原生二进制。
-- `data/exemptions.json` 内置 W3C/schema/MDN 与 RFC 2606 占位域，命中项记录在 `excluded_exempt` 与报告同目录 `exemptions.json`（由 `exemptions_sha` 绑定）。
+- `data/exemptions.json` 内置 W3C/schema/MDN 与 RFC 2606 占位域，命中项记录在 `excluded_exempt` 与报告同目录 `<report>.exemptions.json`（由 `exemptions_sha` 绑定）。
 - 148 仓普查复核、I1 声明 lint、性能实测与仓主通知台账见 [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md)、[docs/declaration-lint.md](docs/declaration-lint.md) 与 [docs/notifications.md](docs/notifications.md)。
 
 ## 目录结构与测试
@@ -115,7 +115,7 @@ dsh-skill-link-sentinel [root]
 仓库级普查/回放脚本位于 `scripts/`，属性测试与报告校验器位于 `property_tests/`，不随插件安装包分发。
 
 ```bash
-python tests.py                   # 141 项单元与集成测试（仅标准库）
+python tests.py                   # 144 项单元与集成测试（仅标准库）
 python property_tests/main.py     # 21 项属性与穷举测试（需 pip install hypothesis）
 python probe_exit.py              # 13 场景退出码与 verdict 探针
 ```

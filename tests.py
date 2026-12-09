@@ -1340,11 +1340,17 @@ def t63_skill_md_flags_all_exist_in_argparse():
 # ------------------------------------------------- pyproject package dir -----
 @test
 def t71_pyproject_packages_the_scanner():
-    """The published wheel must actually contain the scanner package and CLI entry."""
+    """The published wheel must namespace the package under dsh_skill_link_sentinel
+    (never polluting top-level site-packages/scanner or site-packages/data) and
+    ship all five data tables inside the package."""
     text = (Path(__file__).parent / "pyproject.toml").read_text(encoding="utf-8")
     assert '[project.scripts]' in text, "console entry point missing"
-    assert 'dsh-skill-link-sentinel' in text, "script name must be the tool identity"
-    assert '"scanner"' in text, "packages must name the scanner package explicitly"
+    assert 'dsh-skill-link-sentinel = "dsh_skill_link_sentinel.scanner.main:main"' in text
+    assert '"dsh_skill_link_sentinel.scanner"' in text
+    assert "../data/" not in text, "package-data must not escape the package directory"
+    for table in ("exemptions.json", "l2_hosts.json", "public_suffixes.json",
+                  "registered-domains.json", "severity-map.json"):
+        assert f"data/{table}" in text, f"pyproject.toml missing data/{table}"
 
 
 # ------------------------------------------------------- walk cap ------------
@@ -2151,19 +2157,23 @@ def t85_exempt_file_merges_and_broken_file_aborts():
 @test
 def t86_report_carries_exemptions_sha_and_detail_file():
     """With --json-out, the report gets exemptions_sha and the detail lines
-    land in exemptions.json next to it; the hash matches the file content."""
+    land in <report-stem>.exemptions.json next to it (never clobbering a bare
+    exemptions.json in the same directory); the hash matches the file content."""
     import hashlib
     with tempfile.TemporaryDirectory() as td:
         base = Path(td) / "skill"
         base.mkdir(parents=True)
         (base / "SKILL.md").write_text(
             "# demo\n\nsee https://w3.org/Consortium for the standard\n", encoding="utf-8")
+        existing_cfg = Path(td) / "exemptions.json"
+        existing_cfg.write_text('{"keep": true}\n', encoding="utf-8")
         out_path = Path(td) / "report.json"
         findings, metrics = cli.scan(base)
         text = cli.emit_report(findings, metrics, str(out_path))
         report = json.loads(text)
-        detail_file = out_path.with_name("exemptions.json")
-        assert detail_file.exists(), "exemptions.json must be written next to the report"
+        detail_file = out_path.with_name("report.exemptions.json")
+        assert detail_file.exists(), "report.exemptions.json must be written next to the report"
+        eq(existing_cfg.read_text(encoding="utf-8"), '{"keep": true}\n')
         canon = detail_file.read_text(encoding="utf-8").rstrip("\n")
         eq(hashlib.sha256(canon.encode("utf-8")).hexdigest(), report["exemptions_sha"])
         assert json.loads(canon)[0]["url"] == "https://w3.org/Consortium"
@@ -3159,6 +3169,105 @@ def t_r10_action_yml_flags_all_exist_in_argparse():
     assert flags, "expected CLI flags in action.yml"
     missing = sorted(f for f in flags if f not in real)
     eq(missing, [], f"action.yml passes unknown flags: {missing}")
+
+
+@test
+def t_r11_launchers_preserve_caller_cwd_for_relative_paths():
+    """Launchers must keep the caller's cwd so `.` scans the caller's folder
+    (not the skill's own install dir) and relative --json outputs never leak
+    into SKILL_ROOT."""
+    import subprocess
+    run_py = SKILL_ROOT / "scripts" / "run.py"
+    run_ps1 = SKILL_ROOT / "scripts" / "run.ps1"
+    with tempfile.TemporaryDirectory() as td:
+        caller = Path(td) / "caller dir"
+        empty = caller / "empty_dir"
+        sub = caller / "sub_skill"
+        empty.mkdir(parents=True)
+        sub.mkdir(parents=True)
+        (sub / "SKILL.md").write_text(
+            "---\nname: sub\ndescription: d\n---\nhttps://amzn.to/abc123\n",
+            encoding="utf-8",
+        )
+        # 1) Empty directory via run.py `.` must scan 0 files (never SKILL_ROOT)
+        r0 = subprocess.run(
+            [sys.executable, str(run_py), "."],
+            cwd=str(empty), capture_output=True, text=True, encoding="utf-8",
+        )
+        eq(r0.returncode, 0)
+        eq(json.loads(r0.stdout)["metrics"]["deterministic"]["files_scanned"], 0)
+
+        # 2) Relative target + relative --json via run.py
+        r1 = subprocess.run(
+            [sys.executable, str(run_py), "sub_skill", "--json", "out_py.json", "--summary"],
+            cwd=str(caller), capture_output=True, text=True, encoding="utf-8",
+        )
+        eq(r1.returncode, 2)
+        assert (caller / "out_py.json").is_file()
+        assert (caller / "out_py.exemptions.json").is_file()
+        assert not (SKILL_ROOT / "out_py.json").exists()
+
+        # 3) On Windows, run.ps1 must preserve caller cwd identically
+        if sys.platform == "win32":
+            env = dict(os.environ)
+            env["SKILL_LINK_SENTINEL_PYTHON"] = sys.executable
+            r_ps_empty = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(run_ps1), "."],
+                cwd=str(empty), env=env, capture_output=True, text=True, encoding="utf-8",
+            )
+            eq(r_ps_empty.returncode, 0)
+            eq(json.loads(r_ps_empty.stdout)["metrics"]["deterministic"]["files_scanned"], 0)
+
+            r_ps_rel = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                 str(run_ps1), "sub_skill", "--json", "out_ps1.json", "--summary"],
+                cwd=str(caller), env=env, capture_output=True, text=True, encoding="utf-8",
+            )
+            eq(r_ps_rel.returncode, 2)
+            assert (caller / "out_ps1.json").is_file()
+            assert (caller / "out_ps1.exemptions.json").is_file()
+            assert not (SKILL_ROOT / "out_ps1.json").exists()
+
+
+@test
+def t_r11_gbk_stdout_does_not_crash_on_emoji_findings():
+    """Legacy cp936/gbk stdout pipes on Windows must emit UTF-8 without raising
+    UnicodeEncodeError (whose exit code 1 would masquerade as EXIT_FINDINGS)."""
+    import subprocess
+    run_py = SKILL_ROOT / "scripts" / "run.py"
+    with tempfile.TemporaryDirectory() as td:
+        emo = Path(td) / "emoji-skill"
+        emo.mkdir()
+        (emo / "SKILL.md").write_text(
+            "---\nname: emoji-skill\ndescription: t\n---\nDeal https://amzn.to/abc123?tag=mytag-20&note=\U0001f525\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "gbk"
+        env.pop("PYTHONUTF8", None)
+        r = subprocess.run(
+            [sys.executable, str(run_py), str(emo)],
+            env=env, capture_output=True,
+        )
+        eq(r.returncode, 2, r.stderr.decode("utf-8", errors="replace"))
+        rep = json.loads(r.stdout.decode("utf-8"))
+        eq(rep["verdict"], "monetised")
+
+
+@test
+def t_r11_self_exclude_resolves_from_external_package_location():
+    """When installed into site-packages, _self_dir(root) still locates a
+    dsh-skill-link-sentinel directory inside the scanned skills tree."""
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        fake_site = Path(td) / "site-packages" / "dsh_skill_link_sentinel" / "scanner" / "main.py"
+        skills_tree = Path(td) / "dsh_skills"
+        bundled = skills_tree / "dsh-skill-link-sentinel"
+        (bundled / "scanner").mkdir(parents=True)
+        (bundled / "SKILL.md").write_text("---\nname: dsh-skill-link-sentinel\ndescription: x\n---\n", encoding="utf-8")
+        with mock.patch.object(cli, "__file__", str(fake_site)):
+            found = cli._self_dir(skills_tree)
+        eq(found, bundled.resolve())
 
 
 if __name__ == "__main__":

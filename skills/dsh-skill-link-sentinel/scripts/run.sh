@@ -2,11 +2,11 @@
 # Run dsh-skill-link-sentinel's scanner with a working Python 3.10+.
 #
 # Resolves Python in this order: $SKILL_LINK_SENTINEL_PYTHON, python3, python.
-# Forwards every argument to `python -m scanner`, and exits with the scanner's
-# own exit code (0 clean / 1 warn / 2 block / 3 error).
+# Delegates to scripts/run.py without changing the caller's working directory
+# so relative paths (`.`, `./target`, `--json out.json`) resolve from caller cwd.
 set -eu
 
-skill_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 resolve_python() {
   if [ -n "${SKILL_LINK_SENTINEL_PYTHON:-}" ]; then
@@ -37,5 +37,4 @@ resolve_python() {
 }
 
 python_bin=$(resolve_python)
-cd "$skill_root"
-exec "$python_bin" -m scanner "$@"
+exec "$python_bin" "$script_dir/run.py" "$@"

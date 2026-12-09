@@ -295,7 +295,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _self_dir(root: Path) -> Optional[Path]:
     here = Path(__file__).resolve().parent
-    return here.parent if here.name == "scanner" else here
+    own = here.parent if here.name == "scanner" else here
+    if own == root or root in own.parents:
+        return own
+    for cand in (root / "dsh-skill-link-sentinel", root / "skills" / "dsh-skill-link-sentinel"):
+        if (cand / "SKILL.md").is_file() and (cand / "scanner").is_dir():
+            return cand.resolve()
+    return own
 
 
 def _emit_output(args, findings, metrics, egress, text: str, verdict: str) -> None:
@@ -329,7 +335,24 @@ def _emit_output(args, findings, metrics, egress, text: str, verdict: str) -> No
               file=sys.stderr)
 
 
+def _ensure_utf8_stdio() -> None:
+    """Reconfigure legacy non-UTF-8 stdio (e.g. Windows cp936/cp1252 pipes) so
+    non-ASCII findings never raise UnicodeEncodeError (which exits 1 and
+    collides with EXIT_FINDINGS)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if enc != "utf8":
+            try:
+                reconfigure(encoding="utf-8", errors="backslashreplace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _ensure_utf8_stdio()
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     root = Path(args.root).expanduser().resolve()
     egress = None

@@ -248,13 +248,13 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
     }
     if out:
         # The per-URL exemption detail is written next to the report as
-        # exemptions.json; the report carries its sha256 instead of inlining
-        # it, so there is exactly one source of truth for the detail and the
-        # hash proves the report and the detail file belong together.
+        # <report-stem>.exemptions.json (never bare exemptions.json, which
+        # would overwrite a user's exemption config or collide across reports).
         details = list(getattr(metrics.det, "exempt_details", []) or [])
         canon = json.dumps(details, ensure_ascii=False, indent=2, sort_keys=True)
         report["exemptions_sha"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-        Path(out).with_name("exemptions.json").write_text(canon + "\n", encoding="utf-8")
+        out_p = Path(out)
+        out_p.with_name(f"{out_p.stem}.exemptions.json").write_text(canon + "\n", encoding="utf-8")
     return report
 
 
