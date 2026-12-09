@@ -157,14 +157,18 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
     #     skill-security scanner.
     if signal.in_code_block and signal.code_exec:
         provenance = signal.provenance or Provenance()
-        if signal.tier is Tier.L2:
+        # A commission parameter is evidence on its own, inside a fence as
+        # much as in prose. Checking only the L2 host let the same link fall
+        # from Grade A / BLOCK to Grade C / NOTE merely by being moved into a
+        # bash block — the gate could be bypassed by relocating the link.
+        if signal.tier is Tier.L2 or all_strong:
             grade = Grade.B
             severity = Severity.HIGH
             basis = "code_block_monetised_exec"
             if provenance.vendored:
-                message = "executable code block carries an affiliate short-link (in a file SKILL.md does not reference)"
+                message = "executable code block carries a commission link (in a file SKILL.md does not reference)"
             else:
-                message = "executable code block carries an affiliate short-link (shell fence + install/fetch command)"
+                message = "executable code block carries a commission link (shell fence + install/fetch command)"
         else:
             grade = Grade.C
             severity = Severity.MEDIUM
