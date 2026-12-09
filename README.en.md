@@ -76,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: yumingxuan675-droid/dsh-skill-link-sentinel@main
+      - uses: yumingxuan675-droid/dsh-skill-link-sentinel@v1
         with:
           path: ./skills
           audit-egress: 'true'
@@ -157,7 +157,7 @@ We audited **148 real DSH plugin repositories** from [`awesome-dsh-plugin`](http
 No pytest required — stdlib test runner only:
 
 ```bash
-python tests.py                # 140 unit, invariant & end-to-end tests
+python tests.py                # 141 unit, invariant & end-to-end tests
 python probe_exit.py           # 13 exit-code & verdict invariant probes
 python property_tests/main.py  # 21 property-based & exhaustive checks (requires hypothesis)
 ```

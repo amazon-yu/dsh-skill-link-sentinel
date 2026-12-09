@@ -55,7 +55,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 
 ```yaml
 # .github/workflows/audit.yml
-- uses: yumingxuan675-droid/dsh-skill-link-sentinel@main
+- uses: yumingxuan675-droid/dsh-skill-link-sentinel@v1
   with:
     path: ./skills
     audit-egress: 'true'
@@ -446,7 +446,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py                       # 140 个用例，从仓库根运行
+python tests.py                       # 141 个用例，从仓库根运行
 python probe_exit.py                  # 13 个退出码与 verdict 不变量探针
 pip install hypothesis                # 属性套件依赖（运行时本身只用标准库）
 python property_tests/main.py         # 21 条属性（19 条原有 + 通知表 2 条）
@@ -492,7 +492,7 @@ skills/dsh-skill-link-sentinel/
   data/severity-map.json      egress 判级契约：verdict × granularity 12 格（坏表硬失败）
   data/registered-domains.json  注册域后缀表（granularity 的 suffix 匹配与披露核对用）
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      140 用例
+tests.py                      141 用例
 probe_exit.py                 13 场景退出码探针
 ```
 
