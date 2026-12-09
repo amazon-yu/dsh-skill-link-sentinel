@@ -49,6 +49,17 @@ class Disposition(Enum):
     SUPPRESS = "suppress"
 
 
+# Single canonical rank tables shared by rules, egress, and report.
+GRADE_RANK = {Grade.A: 3, Grade.B: 2, Grade.C: 1}
+SEVERITY_RANK = {Severity.HIGH: 4, Severity.MEDIUM: 3, Severity.LOW: 2, Severity.INFO: 1}
+DISPOSITION_RANK = {
+    Disposition.SUPPRESS: 0,
+    Disposition.NOTE: 1,
+    Disposition.WARN: 2,
+    Disposition.BLOCK: 3,
+}
+
+
 @dataclass(frozen=True)
 class Param:
     name: str

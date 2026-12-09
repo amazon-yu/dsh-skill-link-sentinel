@@ -426,3 +426,75 @@ def resolve_shortlink(
             current = nxt
         except (urllib.error.URLError, OSError, ValueError):
             return ResolveResult(original_url=url, status="unresolved", hops=hops), budget
+
+
+def resolve_shortlinks_batch(
+    signals: Sequence[object],
+    *,
+    max_requests: int,
+    per_host: int,
+    l2_hosts: Sequence[str],
+    allow_follow: bool = True,
+    resolve_fn=resolve_shortlink,
+) -> Tuple[Dict[int, object], object]:
+    """Pass 2 (driver): prioritize L2 > L3 > L1 candidates, enforce budgets/SSRF, and resolve."""
+    from collections import Counter
+    from .models import NetworkMetrics, ResolveResult
+
+    net = NetworkMetrics()
+    resolved_map: Dict[int, object] = {}
+    candidates = [s for s in signals if s.tier in (Tier.L1, Tier.L2, Tier.L3)]
+    if not allow_follow or not candidates:
+        return resolved_map, net
+
+    is_skill_md = {id(s): s.source_file.endswith("SKILL.md") for s in candidates}
+    repeated: Counter = Counter((s.host, s.path) for s in candidates)
+
+    def _tier_rank(sig) -> int:
+        if sig.tier is Tier.L2:
+            return 0
+        return 1 if sig.tier is Tier.L3 else 2
+
+    queue = build_queue([
+        (
+            (_tier_rank(s),)
+            + priority_score(
+                s.host, s.path, s.params,
+                source_is_skill_md=is_skill_md[id(s)],
+                repeated=repeated[(s.host, s.path)],
+            ),
+            (i, s),
+        )
+        for i, s in enumerate(candidates)
+    ])
+    budget = Budget(max_requests=max_requests, per_host=per_host, remaining=max_requests)
+    used: Dict[str, int] = {}
+    for item in queue:
+        sig = item[-1]
+        if budget.remaining <= 0:
+            if sig.tier is Tier.L2:
+                net.budget_exhausted_high_priority += 1
+            else:
+                net.budget_exhausted_low_priority += 1
+            resolved_map[id(sig)] = ResolveResult(original_url=sig.url, status="budget_exhausted")
+            continue
+        ok, reason = ssrf_precheck(sig.url)
+        if not ok:
+            is_ssrf = reason == "blocked_private_address"
+            if is_ssrf:
+                net.ssrf_blocked_count += 1
+            else:
+                net.precheck_blocked_count += 1
+            resolved_map[id(sig)] = _precheck_result(sig.url, reason)
+            continue
+        net.shortlink_attempted += 1
+        res, budget = resolve_fn(
+            sig.url, budget=budget, used=used, allow_follow=allow_follow, l2_hosts=l2_hosts
+        )
+        if res.status == "resolved":
+            net.shortlink_resolved += 1
+        else:
+            net.shortlink_unresolved_count += 1
+        net.chain_capped += int(res.hops > 1)
+        resolved_map[id(sig)] = res
+    return resolved_map, net

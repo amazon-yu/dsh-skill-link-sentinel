@@ -13,7 +13,7 @@ from typing import Dict, Iterable, List, Optional
 
 from .egress import EgressResult, egress_findings_to_dict, severity_for
 from .rules import sort_findings
-from .models import Disposition, Finding, Grade, Metrics
+from .models import DISPOSITION_RANK, Disposition, Finding, Grade, Metrics
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -22,13 +22,9 @@ EXIT_SCAN_ERROR = 3
 
 _ORDERED_GRADES = (Grade.A, Grade.B, Grade.C)
 
-# One table drives all three policy chains (verdict word, exit code, gate
-# lookup). `fail_on` names a rank floor; anything at or above it trips the
-# gate. Ranks are total over Disposition, so `rank_of[disp] >= rank_of[gate]`
-# is the single comparison the three consumers share.
 _GATE_RANK = {"low": 1, "warn": 2, "block": 3}          # Disposition rank floor by --fail-on
 _GATE_DISPO = {"low": Disposition.NOTE, "warn": Disposition.WARN, "block": Disposition.BLOCK}
-_DISP_RANK = {Disposition.SUPPRESS: 0, Disposition.NOTE: 1, Disposition.WARN: 2, Disposition.BLOCK: 3}
+_DISP_RANK = DISPOSITION_RANK
 
 # Egress verdicts that must outrank a passing link verdict, and the word /
 # exit code each one promotes to. `error` and `unresolved` are statements

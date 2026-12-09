@@ -15,6 +15,9 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .params import classify_params, is_numeric_id, split_url, value_hits_affiliate
 from .models import (
+    DISPOSITION_RANK,
+    GRADE_RANK,
+    SEVERITY_RANK,
     Disposition,
     EvidenceStrength,
     Finding,
@@ -28,9 +31,9 @@ from .models import (
     Tier,
 )
 
-_GRADE_RANK = {Grade.A: 3, Grade.B: 2, Grade.C: 1}
-_SEVERITY_RANK = {Severity.HIGH: 4, Severity.MEDIUM: 3, Severity.LOW: 2, Severity.INFO: 1}
-_DISPOSITION_RANK = {Disposition.BLOCK: 4, Disposition.WARN: 3, Disposition.NOTE: 2, Disposition.SUPPRESS: 1}
+_GRADE_RANK = GRADE_RANK
+_SEVERITY_RANK = SEVERITY_RANK
+_DISPOSITION_RANK = DISPOSITION_RANK
 
 _MATRIX = {
     (Grade.A, Severity.HIGH): Disposition.BLOCK,

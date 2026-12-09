@@ -45,7 +45,7 @@ from scanner.params import (  # noqa: E402
     split_url,
     value_hits_affiliate,
 )
-from scanner.provenance import build_skill_index, find_skill_root, resolve_provenance  # noqa: E402
+from scanner.doc_refs import build_skill_index, find_skill_root, resolve_provenance  # noqa: E402
 from scanner.report import (  # noqa: E402
     EXIT_BLOCK,
     EXIT_FINDINGS,
@@ -1271,7 +1271,7 @@ def t55_module_imports_from_any_cwd():
     both the in-process import used here and a subprocess `-m` run succeed.
     """
     import importlib
-    healed = importlib.import_module("scanner._bootstrap")
+    healed = importlib.import_module("scanner.__main__")
     # After import, the package's parent dir must be on sys.path so that a
     # subprocess `python -m scanner` launched from anywhere can find it.
     assert str(SKILL_ROOT) in sys.path, sys.path
@@ -1541,7 +1541,7 @@ def t60_text_format_egress_human_sentence():
     """The egress block gets a plain-language sentence, not just a token."""
     import io
     from unittest.mock import patch
-    from scanner.humanize import format_report_text
+    from scanner.format_text import format_report_text
     from scanner.egress import EgressMetrics, EgressResult
     eg = EgressResult(
         verdict="undeclared-egress",
