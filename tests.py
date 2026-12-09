@@ -1729,7 +1729,7 @@ def t74_broken_l2_hosts_file_aborts_the_scan_loudly():
 def _load_scripts_module(name: str):
     """Import scripts/<name>.py by path (scripts/ is not a package)."""
     import importlib.util
-    path = SKILL_ROOT / "scripts" / f"{name}.py"
+    path = HERE / "scripts" / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -2520,7 +2520,7 @@ def t91_network_alias_provisional_flag_and_snapshot_shell():
     # 3) export_census --network wraps (never mutates) the aggregate.
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "export_census", SKILL_ROOT / "scripts" / "export_census.py")
+        "export_census", HERE / "scripts" / "export_census.py")
     ec = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ec)
     tmp = Path(tempfile.mkdtemp(prefix="sentinel-census-"))
@@ -2558,7 +2558,7 @@ def t91_network_alias_provisional_flag_and_snapshot_shell():
 @test
 def tzz01_survey_keeps_clones_when_flagged():
     import importlib.util
-    sp = SKILL_ROOT / "scripts" / "survey.py"
+    sp = HERE / "scripts" / "survey.py"
     spec = importlib.util.spec_from_file_location("survey_mod", sp)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

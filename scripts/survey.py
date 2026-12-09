@@ -44,7 +44,8 @@ from multiprocessing import get_context
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-SKILL_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SKILL_ROOT = REPO_ROOT / "skills" / "dsh-skill-link-sentinel"
 MIN_PYTHON = (3, 10)
 CLONE_TIMEOUT_S = 180
 
@@ -231,7 +232,7 @@ def aggregate(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         "top_hosts": [{"host": h, "count": c} for h, c in hosts.most_common(TOP_HOSTS_LIMIT)],
     }
     # I12 check: total = scanned + failed + skipped, disjoint.
-    prop_dir = str(Path(__file__).resolve().parent.parent.parent.parent / "property_tests")
+    prop_dir = str(REPO_ROOT / "property_tests")
     if prop_dir not in sys.path:
         sys.path.insert(0, prop_dir)
     from invariant_check import check_summary_accounting

@@ -20,8 +20,7 @@ from hypothesis import given, settings, strategies as st
 
 from harness import Property
 
-_SCRIPTS = (Path(__file__).resolve().parent.parent
-            / "skills" / "dsh-skill-link-sentinel" / "scripts")
+_SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 

@@ -25,8 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SKILL_ROOT = HERE.parent
-REPO_ROOT = SKILL_ROOT.parent.parent
+REPO_ROOT = HERE.parent
 LOG_PATH = REPO_ROOT / "docs" / "notifications.json"
 README_PATH = REPO_ROOT / "README.md"
 
@@ -127,7 +126,7 @@ def render_table(rows: list[dict], window_days: int = 7) -> str:
         f"默认 {window_days} 天窗口；窗口内逐仓处理，沉默不扣押其他仓的发布。",
         "事件日志 append-only：撤回也留记录（带原因），证据只认 issue/PR 链接、",
         "邮件 Message-ID、commit SHA 三种。日志：`docs/notifications.json`，",
-        "本表由 `skills/dsh-skill-link-sentinel/scripts/render_notifications.py` 渲染。",
+        "本表由 `scripts/render_notifications.py` 渲染。",
         "",
         "| 仓库 | 结论类型 | 状态 | 证据 | 通知时间 | 窗口至 |",
         "| --- | --- | --- | --- | --- | --- |",

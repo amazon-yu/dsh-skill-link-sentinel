@@ -113,7 +113,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 默认 7 天窗口；窗口内逐仓处理，沉默不扣押其他仓的发布。
 事件日志 append-only：撤回也留记录（带原因），证据只认 issue/PR 链接、
 邮件 Message-ID、commit SHA 三种。日志：`docs/notifications.json`，
-本表由 `skills/dsh-skill-link-sentinel/scripts/render_notifications.py` 渲染。
+本表由 `scripts/render_notifications.py` 渲染。
 
 | 仓库 | 结论类型 | 状态 | 证据 | 通知时间 | 窗口至 |
 | --- | --- | --- | --- | --- | --- |
