@@ -7,7 +7,7 @@
 
 简体中文 | [English](README.en.md)
 
-面向 `SKILL.md` 仓库与 DSH 插件的静态审计器，用于安装前检查和 CI 门禁。
+面向 `SKILL.md` 仓库与 AI Agent 技能的静态审计器：**所有支持 `SKILL.md` 规范的 Agent 均可直接挂载**（Claude Code、Codex、Cursor、Antigravity、DSH 等），也可作为独立 CLI 与 CI 门禁运行。
 
 ## 它检测什么
 
@@ -23,6 +23,8 @@
 ## 安装与运行
 
 需要 Python 3.10+，零第三方依赖（仅标准库）。
+
+**Agent 直接挂载**：将 `skills/dsh-skill-link-sentinel/` 复制到任意支持 `SKILL.md` 的 Agent 技能目录（如 `~/.claude/skills/`、`.agents/skills/` 或 DSH `skills/`）即可使用，核心扫描器无任何框架耦合（仓库根 `index.js` 仅用于 DSH 自动注册）。
 
 ```bash
 # 克隆即跑

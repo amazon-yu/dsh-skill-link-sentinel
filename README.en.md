@@ -7,7 +7,7 @@
 
 English | [简体中文](README.md)
 
-Static auditor for `SKILL.md` repositories and DSH plugins, built for pre-install review and CI gates.
+Static auditor for `SKILL.md` repositories and AI agent skills: **any agent supporting the `SKILL.md` standard can mount it directly** (Claude Code, Codex, Cursor, Antigravity, DSH, etc.), or run it as a standalone CLI and CI gate.
 
 ## What It Checks
 
@@ -23,6 +23,8 @@ Out of scope: malware or prompt-injection scanning (use SkillSpector), and dead-
 ## Install & Run
 
 Requires Python 3.10+, stdlib only.
+
+**Mount in any Agent**: copy `skills/dsh-skill-link-sentinel/` into any `SKILL.md`-compatible agent's skills directory (e.g., `~/.claude/skills/`, `.agents/skills/`, or DSH `skills/`). The scanner has zero framework lock-in (root `index.js` is only for DSH auto-registration).
 
 ```bash
 # Run from clone
