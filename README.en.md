@@ -1,6 +1,6 @@
 # dsh-skill-link-sentinel
 
-[![CI](https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/actions/workflows/ci.yml)
+[![CI](https://github.com/amazon-yu/dsh-skill-link-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/amazon-yu/dsh-skill-link-sentinel/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)
@@ -36,7 +36,7 @@ dsh-skill-link-sentinel /path/to/skill --audit-egress --json report.json
 GitHub Actions (`action.yml` at repo root):
 
 ```yaml
-- uses: yumingxuan675-droid/dsh-skill-link-sentinel@v1
+- uses: amazon-yu/dsh-skill-link-sentinel@v1
   with:
     path: ./skills
     audit-egress: 'true'

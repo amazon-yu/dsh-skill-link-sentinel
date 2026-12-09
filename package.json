@@ -28,11 +28,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel.git"
+    "url": "git+https://github.com/amazon-yu/dsh-skill-link-sentinel.git"
   },
-  "homepage": "https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel#readme",
+  "homepage": "https://github.com/amazon-yu/dsh-skill-link-sentinel#readme",
   "bugs": {
-    "url": "https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/issues"
+    "url": "https://github.com/amazon-yu/dsh-skill-link-sentinel/issues"
   },
   "license": "MIT",
   "engines": {

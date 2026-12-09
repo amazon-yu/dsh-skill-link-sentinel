@@ -1472,7 +1472,7 @@ def t65_marketplace_entry_matches_skill_frontmatter():
     if not entry_path.exists():
         return  # optional file: only checked when shipped
     entry = json.loads(entry_path.read_text(encoding="utf-8"))
-    eq(entry.get("name"), "yumingxuan675-droid/dsh-skill-link-sentinel")
+    eq(entry.get("name"), "amazon-yu/dsh-skill-link-sentinel")
     skill_text = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
     import re as _re
     m = _re.search(r"^name:\s*(.+)$", skill_text, _re.M)

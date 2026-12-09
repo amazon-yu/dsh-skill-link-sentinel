@@ -1,6 +1,6 @@
 name: 'Skill Link Sentinel'
 description: 'Audit SKILL.md trees for affiliate/commission links and verify code egress matches README disclosures.'
-author: 'yumingxuan675-droid'
+author: 'amazon-yu'
 branding:
   icon: 'shield'
   color: 'orange'
