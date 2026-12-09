@@ -2,168 +2,113 @@
 
 [![CI](https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
-![Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)
 
-**English** | [简体中文](README.md)
+English | [简体中文](README.md)
 
-A deterministic, zero-dependency static auditor for `SKILL.md` agent skill repositories and DSH plugins. It answers two questions that malware scanners and link checkers leave open:
+Static auditor for `SKILL.md` repositories and DSH plugins. It checks two things: affiliate/commission links (separated from harmless UTM tags), and whether outbound hosts in code are disclosed in repository docs (`--audit-egress`). Not a malware/prompt-injection scanner (use SkillSpector) and not a dead-link checker (use lychee).
 
-1. **Who gets paid when you click this skill's links?** — separates real affiliate/commission payouts (`?aff_id=`, `amzn.to/…`, `rstyle.me/…`) from harmless marketing noise (`?utm_source=`, `gclid`).
-2. **Does the code read your local files and send them out — and did the README say where?** (`--audit-egress`) — graded on **disclosure, not malice**.
+## Install & Run
 
----
-
-## Why This Exists (and Why It Doesn't Collide with Existing Tools)
-
-Security scanners ask *"is this malicious?"* Link checkers ask *"does this URL return 200?"* Neither answers *"is this documentation secretly a monetisation funnel, and do its outbound hosts match what the README discloses?"*
-
-| Tool | What it checks |
-|---|---|
-| [NVIDIA SkillSpector](https://github.com/NVIDIA/skillspector) / SkillsGuard / SkillScan | Malware, prompt injection, leaked secrets |
-| `lychee` / `markdown-link-check` | Broken / dead URL liveness |
-| DSH Official Marketplace | Post-install dynamic behaviour |
-| **`dsh-skill-link-sentinel`** | **Monetisation attribution (who profits) + egress disclosure verification (code hosts vs. README prose)** |
-
-Complementary by design: a repository can be `declared-explicit` here (honest about what it connects to) and still be rejected by SkillSpector for prompt injection — or have zero affiliate links while silently posting local files to an undisclosed host.
-
----
-
-## Three Non-Negotiable Invariants
-
-1. **Shortlink tiers never bypass the disposition matrix.** Affiliate shortlink hosts (`L2`, like `amzn.to`) convict on their own without needing query parameters; morphology-only hosts (`L3`) must resolve to a destination before conviction; disposition (`block` / `warn` / `note` / `suppress`) is always decided by `grade × severity` in [`scanner/rules.py`](skills/dsh-skill-link-sentinel/scanner/rules.py).
-2. **`report.py` never mutates findings.** Two runs on the same repository produce byte-identical deterministic JSON — auditable as evidence.
-3. **Exit `3` over a fake `0`.** An unreadable file, an oversize file, hitting the 20,000-file walk cap, an unresolved shortlink during `--resolve-shortlinks`, or an unattributable client alias (`client = requests.Session()`) all exit `3`. Even if a `BLOCK` finding is already confirmed, an incomplete audit still exits `3` — the tool never pretends it saw what it couldn't inspect.
-
----
-
-## Quickstart
-
-Zero third-party dependencies. Requires Python 3.10+.
-
-### CLI (clone & run, or `pip install`)
+Requires Python 3.10+, stdlib only.
 
 ```bash
-git clone https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel.git
-cd dsh-skill-link-sentinel
-
-# Human-readable audit (links + egress disclosure)
+# Run from clone
 python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/skill --audit-egress --format text
 
-# Machine-readable JSON report for CI
-python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/skill --audit-egress --json report.json
-
-# One-line CI summary
-python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/skill --audit-egress --summary
-```
-
-Or install globally as a console script:
-
-```bash
+# Or install console script
 python -m pip install .
-dsh-skill-link-sentinel /path/to/skill --audit-egress --format text
+dsh-skill-link-sentinel /path/to/skill --audit-egress --json report.json
 ```
 
-### GitHub Action (Drop-In CI Gate)
+GitHub Actions (`action.yml` at repo root):
 
 ```yaml
-# .github/workflows/skill-audit.yml
-name: Skill Attribution & Disclosure Audit
-on: [push, pull_request]
-
-jobs:
-  sentinel:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: yumingxuan675-droid/dsh-skill-link-sentinel@v1
-        with:
-          path: ./skills
-          audit-egress: 'true'
-          fail-on: warn
+- uses: yumingxuan675-droid/dsh-skill-link-sentinel@v1
+  with:
+    path: ./skills
+    audit-egress: 'true'
+    fail-on: warn
 ```
 
-The action publishes a readable Job Summary, emits `::warning::` annotations for mention-only disclosures, exposes `verdict`, `egress-verdict`, `exit-code`, and `report-path` outputs, and fails the job with the scanner's exact exit code.
-
----
-
-## Sample Output (`--format text`)
+Sample `--format text` output:
 
 ```text
-[XX monetised]  dsh-skill-link-sentinel  files=2
+[XX monetised]  dsh-skill-link-sentinel  files=1
 ----------------------------------------------------------
-links: 4 scanned · 2 monetised · A2 B0 C0 · offline
+links: 1 scanned · 1 monetised · A1 B0 C0 · offline
   HIGH SKILL.md:3  amzn.to
         affiliate/commission parameter present
-  HIGH references/tools.md:12  shop.example-aff.com (aff_id)
-        affiliate/commission parameter present
-
-egress audit
-  undeclared-egress: code reads local data and sends it to telemetry.acme-corp.net, which the repository does not disclose
-  HIGH sync.py:4  content_egress
-
-not a malware check: for malicious-code review use SkillSpector or similar
 ```
 
----
+## CLI Flags
+
+```text
+dsh-skill-link-sentinel [root]
+  --json PATH                  Write JSON report to file (stdout JSON by default)
+  --format {json,text}         Output format (default: json)
+  --summary / --compact / --quiet  CI one-liner / single-line JSON / short counts
+  --fail-on {low,warn,block}   Exit-2 gate for link findings (default: warn)
+  --resolve-shortlinks         Opt-in network shortlink resolution (alias: --network)
+  --max-requests N             Total shortlink request budget (default: 60)
+  --per-host N                 Per-host shortlink request budget (default: 4)
+  --audit-egress               Static outbound host vs. docs disclosure audit
+  --l2-hosts PATH              Merge extra affiliate host JSON (bad file exits 3)
+  --exempt-file PATH           Merge extra exemptions JSON (bad file exits 3)
+  --self-exclude               Skip this tool's own skill directory
+  --top N / --no-color         Max findings in text mode (default: 20) / disable ANSI
+```
 
 ## Exit Codes
 
 | Code | Meaning |
-|---|---|
-| `0` | Clean — nothing monetised (UTM noise ignored) and all egress (if audited) is disclosed (`no-egress`, `declared-explicit`, or `declared-mention`) |
-| `1` | Findings below the `--fail-on` gate: weak attribution, monetised links in unreferenced vendored docs, **uninspected shortlinks when resolution is off**, or `undeclared-egress` |
-| `2` | At least one link finding reached the `--fail-on` gate (default `warn`) |
-| `3` | **Audit incomplete — NOT a pass.** Unreadable/oversize file, walk cap exceeded, bad `--l2-hosts`, unresolved/budget-exhausted shortlink under `--resolve-shortlinks`, or `unknown-incomplete` egress audit |
+| --- | --- |
+| `0` | No actionable link findings (UTM ignored); all egress disclosed when `--audit-egress` is set |
+| `1` | Findings below `--fail-on` gate: weak attribution, vendored links, offline unresolved shortlinks, plain `code_block_exec`, or `undeclared-egress` |
+| `2` | At least one link finding reached `--fail-on` (default `warn`; `--fail-on low` trips on `note`) |
+| `3` | Audit incomplete (not a pass): unreadable/oversize file, 20k-file walk cap, broken config JSON, unresolved/budget-exhausted online shortlink, or `unknown-incomplete` |
 
-> **Note:** `--fail-on` governs link findings only, not egress. A repository can exit `1` for `undeclared-egress` while `summary.findings` is `0`. `declared-mention` (host named in docs without a paired outbound verb) exits `0` with a `::warning::` on stderr.
+`--fail-on` applies to link findings only. A repo can report `summary.findings=0` and exit `1` for `undeclared-egress`. `declared-mention` exits `0` with one `::warning::` on stderr.
 
----
+## Grading & Counts
 
-## Five-State Egress Disclosure (`--audit-egress`)
-
-Purely static — never executes scanned code, never opens sockets.
+- Link grades: strong commission params (`aff_id`, `affid`, `tag`, `partner_id`, ...) or L2 affiliate shortlinks (`amzn.to`, `rstyle.me`, ...) yield Grade A / HIGH / `block`. Context params (`ref`, `spm`, `partner`) promote to Grade B only alongside strong evidence or affiliate-shaped values. `utm_*`, `gclid`, and `fbclid` count in `metrics.deterministic.attribution_param_count` only.
+- Executable shell code fences split in two: URLs carrying an L2 host or commission param grade as `code_block_monetised_exec` (Grade B / HIGH / `warn`, blocking default gate); routine install URLs (`pip install -i`, `git clone`) grade as `code_block_exec` (Grade C / MEDIUM / `note`, exit `1` by default, exit `2` under `--fail-on low`).
+- Disposition always comes from the `Grade × Severity` matrix in `scanner/rules.py`; shortlink tiers never bypass it. Two offline runs on the same tree produce byte-identical JSON SHA-256.
+- `--audit-egress` five-state verdict (`"egress": null` when disabled):
 
 | `egress.verdict` | Meaning | Exit |
-|---|---|---|
-| `no-egress` | No local-data read paired with a network sink | `0` |
-| `declared-explicit` | Every contacted host is named in prose **paired with an outbound purpose verb** (same sentence, table row, list item, or within 3 lines; negated claims like *"never sends to..."* are demoted) | `0` |
-| `declared-mention` | Hosts are named (directly, via parent domain, or `*.wildcard`) without a paired purpose verb — public suffixes (`github.io`, `pages.dev`, …) block cross-registrant inference | `0` + `::warning::` |
-| `undeclared-egress` | Code contacts at least one remote host that the repository never mentions | `1` |
-| `unknown-incomplete` | Tree not fully covered (file cap, read errors, hostless findings, or an exercised client alias such as `client = requests.Session()` with no attributed finding) | `3` |
+| --- | --- | --- |
+| `no-egress` | No local file/dir read paired with a network sink | `0` |
+| `declared-explicit` | Every contacted host is named in prose paired with an outbound verb (same sentence/row or within 3 lines) | `0` |
+| `declared-mention` | Hosts named (directly, parent domain, or wildcard) without a paired outbound verb | `0` (stderr warning) |
+| `undeclared-egress` | At least one contacted host is absent from repo docs | `1` |
+| `unknown-incomplete` | Read error, file cap hit, hostless finding, or exercised client alias with no attributed finding | `3` |
 
----
+## Known Limits
 
-## Real-World Ecosystem Census & Radical Honesty
+- Offline by default. Network calls happen only with `--resolve-shortlinks`, with per-hop SSRF checks (blocking private/loopback/`169.254.169.254` and non-80/443/8080/8443 ports).
+- Egress audit matches literal sinks only (authoritative table in `scanner/egress_probe.py`, synced to `SKILL.md` and verified in tests). No type inference: exercised client aliases (`client = requests.Session()`) degrade to `unknown-incomplete` (exit `3`); `getattr`, `exec`, concatenated hosts, and binaries are out of scope.
+- Built-in exemptions (`data/exemptions.json`: W3C/schema/MDN and RFC 2606 placeholders) are counted in `excluded_exempt` and bound to a sibling `exemptions.json` via `exemptions_sha`.
+- Census round-1 review, I1 declaration lint, and benchmark notes: [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md) and [docs/declaration-lint.md](docs/declaration-lint.md).
 
-We audited **148 real DSH plugin repositories** from [`awesome-dsh-plugin`](https://github.com/yumingxuan675-droid/awesome-dsh-plugin) (offline mode) and manually inspected every single `undeclared-egress` hit (9/148 static hits, 6.1%):
+## Architecture & Tests
 
-- **Confirmed hidden exfiltration:** **0 / 148**
-- **Disclosure granularity advisory:** **1** ([`GeekRicardo/claude-in-dsh#1`](https://github.com/GeekRicardo/claude-in-dsh/issues/1) — feature documented in README, official `api.anthropic.com` endpoint not named)
-- **False positives:** **8** — handled structurally through R10's layered declaration lint (`scanner/declaration_lint.py`: dependency / artifact / grey / FP layering + `scripts/gold_replay.py`) and data-driven exemptions (`data/exemptions.json`, including RFC 2606 placeholder domains, counted with per-URL detail rows and SHA-256 binding via `exemptions_sha`).
+`skills/dsh-skill-link-sentinel/scanner/` has two layers:
 
----
+- Driver (collection): `walk.py`, `extract.py`, `shortlink.py`, `doc_refs.py`, `egress_probe.py`.
+- Business (judgment & reporting): `params.py`, `exemptions.py`, `rules.py`, `egress_match.py`, `egress.py`, `report.py`, `format_text.py`.
+- Shared data & CLI entry: `models.py`, `main.py`, `__main__.py`, `__init__.py`.
 
-## Explicit Boundaries & Non-Goals
-
-- **Offline by default.** Network access happens *only* with `--resolve-shortlinks`, subject to per-hop SSRF prechecks (blocking private/loopback/link-local/cloud-metadata `169.254.169.254`, non-safe ports) and total/per-host request budgets.
-- **Not a dead-link checker.** Off-list normal hosts with no commission params and no shortlink morphology (e.g. a broken docs URL) are intentionally left untouched rather than burning shortlink budgets — use `lychee` for liveness.
-- **No type inference.** Aliased clients (`client = requests.Session()`) are tracked via `alias_present` / `static_limitations_hit` and degrade honestly to `unknown-incomplete` (exit `3`) when exercised without attributable findings. Dynamic dispatch (`getattr`, `exec`, string-concatenated hosts, native binaries) is outside static regex scope and documented with negative fixtures.
-
----
-
-## Running Tests
-
-No pytest required — stdlib test runner only:
+Repo-level census/lint scripts live in `scripts/`, and property/report verifiers live in `property_tests/` (not packaged into the installed skill).
 
 ```bash
-python tests.py                # 141 unit, invariant & end-to-end tests
-python probe_exit.py           # 13 exit-code & verdict invariant probes
-python property_tests/main.py  # 21 property-based & exhaustive checks (requires hypothesis)
+python tests.py                   # 141 unit and integration tests (stdlib only)
+python property_tests/main.py     # 21 property and exhaustive checks (requires hypothesis)
+python probe_exit.py              # 13 exit-code and verdict probes
 ```
 
-For full Chinese documentation, architecture breakdown, and the owner-notification table, see [README.md](README.md).
+## Owner Notifications
 
-## License
-
-[MIT](LICENSE)
+Public owner-notification log for census advisories is maintained in [docs/notifications.json](docs/notifications.json) and rendered into [README.md](README.md) by `scripts/render_notifications.py`.
