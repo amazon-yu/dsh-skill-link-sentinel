@@ -2624,7 +2624,9 @@ def tzz02_no_test_registered_after_main():
 @test
 def tzz03_invariant_checks_positive_and_negative():
     """I4/I5/I11/I12 runtime self-checks: accept valid data, reject violations."""
-    from scanner.invariant_check import (
+    if str(HERE / "property_tests") not in sys.path:
+        sys.path.insert(0, str(HERE / "property_tests"))
+    from invariant_check import (
         InvariantViolation, check_dual_audit_join, check_exit_code,
         check_exemptions, check_summary_accounting,
     )
@@ -2694,7 +2696,9 @@ def tzz04_l2_oracle_proves_i1_and_i7():
     from pathlib import Path
     from scanner.main import scan
     from scanner.report import build_report
-    from scanner.oracle import (
+    if str(HERE / "property_tests") not in sys.path:
+        sys.path.insert(0, str(HERE / "property_tests"))
+    from verify_report import (
         OracleViolation, check_path_within, verify_finding, verify_report,
     )
 
@@ -2759,7 +2763,9 @@ def _i1_repo(tmp: Path, files: dict) -> Path:
 @test
 def t_i1_family_red_fixtures():
     """One synthetic repo per sink family: code has a host, docs never name it."""
-    from scanner import declaration_lint as dl
+    if str(HERE / "scripts") not in sys.path:
+        sys.path.insert(0, str(HERE / "scripts"))
+    import declaration_lint as dl
 
     cases = {
         "js": ("a.js",
@@ -2791,7 +2797,9 @@ def t_i1_family_red_fixtures():
 @test
 def t_i1_doc_drift_changes_verdict():
     """Code fixed, only the doc changes: RED -> GREEN -> YELLOW."""
-    from scanner import declaration_lint as dl
+    if str(HERE / "scripts") not in sys.path:
+        sys.path.insert(0, str(HERE / "scripts"))
+    import declaration_lint as dl
 
     code = ('const fs = require("fs");\n'
             'const body = fs.readFileSync("cfg.json", "utf8");\n'
@@ -2814,7 +2822,9 @@ def t_i1_doc_drift_changes_verdict():
 @test
 def t_i1_alias_closed_set_with_samples():
     """Every alias carries a positive sample and resolves to its host."""
-    from scanner import declaration_lint as dl
+    if str(HERE / "scripts") not in sys.path:
+        sys.path.insert(0, str(HERE / "scripts"))
+    import declaration_lint as dl
 
     for phrase, host, sample in dl.ALIASES:
         ok(phrase in sample.lower(), f"I1: alias {phrase!r} has no usable sample")
@@ -2833,7 +2843,9 @@ def t_i1_alias_closed_set_with_samples():
 def t_i1_grey_and_excluded_classes():
     """Vendored-only hits are GREY; placeholder, loopback and namespace hosts
     are not egress targets and never turn a repo RED."""
-    from scanner import declaration_lint as dl
+    if str(HERE / "scripts") not in sys.path:
+        sys.path.insert(0, str(HERE / "scripts"))
+    import declaration_lint as dl
 
     with tempfile.TemporaryDirectory() as d:
         root = _i1_repo(Path(d), {
@@ -2874,7 +2886,7 @@ def t_i1_grey_and_excluded_classes():
 @test
 def t_i1_has_no_new_regex():
     """Zero new regex: I1 must reuse egress.py's compiled patterns."""
-    src = (SKILL_ROOT / "scanner" / "declaration_lint.py").read_text(encoding="utf-8")
+    src = (HERE / "scripts" / "declaration_lint.py").read_text(encoding="utf-8")
     ok("re.compile" not in src, "I1 module must not compile new regular expressions")
     ok("\nimport re" not in src, "I1 module must not import re")
 
@@ -2883,7 +2895,9 @@ def t_i1_has_no_new_regex():
 def t_i1_artifact_only_reachability():
     """dist-only hits split two ways: wired into a call -> GREY question,
     a bare string (React's error URLs) -> FP; neither counts as clean."""
-    from scanner import declaration_lint as dl
+    if str(HERE / "scripts") not in sys.path:
+        sys.path.insert(0, str(HERE / "scripts"))
+    import declaration_lint as dl
 
     with tempfile.TemporaryDirectory() as d:
         root = _i1_repo(Path(d), {
@@ -2917,7 +2931,9 @@ def t_i1_artifact_only_reachability():
 @test
 def t_i1_host_dedup_across_src_and_dist():
     """One host in src and dist is judged once, not twice."""
-    from scanner import declaration_lint as dl
+    if str(HERE / "scripts") not in sys.path:
+        sys.path.insert(0, str(HERE / "scripts"))
+    import declaration_lint as dl
 
     host = "api.dedup-labs.io"
     with tempfile.TemporaryDirectory() as d:
@@ -2945,7 +2961,9 @@ def t_i1_host_dedup_across_src_and_dist():
 @test
 def t_i1_dependency_section_always_prints():
     """Dependency egress is never judged but always reported, empty included."""
-    from scanner import declaration_lint as dl
+    if str(HERE / "scripts") not in sys.path:
+        sys.path.insert(0, str(HERE / "scripts"))
+    import declaration_lint as dl
 
     with tempfile.TemporaryDirectory() as d:
         root = _i1_repo(Path(d), {
@@ -2971,7 +2989,9 @@ def t_i1_dependency_section_always_prints():
 @test
 def t_i1_exclusions_are_context_not_domain():
     """A real request to a namespace host is RED; lookalikes are not excluded."""
-    from scanner import declaration_lint as dl
+    if str(HERE / "scripts") not in sys.path:
+        sys.path.insert(0, str(HERE / "scripts"))
+    import declaration_lint as dl
 
     cases = [
         ('fetch("https://www.w3.org/ns/prov");\n', "www.w3.org"),

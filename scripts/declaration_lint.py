@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Sequence, Set, Tuple
 
-from . import egress
+from scanner import egress
 
 # ---- closed alias table ---------------------------------------------------
 ALIASES: Tuple[Tuple[str, str, str], ...] = (

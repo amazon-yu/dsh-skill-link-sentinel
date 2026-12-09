@@ -14,7 +14,7 @@ import itertools
 
 from harness import Property
 
-from scanner.invariant_check import (
+from invariant_check import (
     check_dual_audit_join, check_exit_code, expected_exit_code, join_verdict,
 )
 from scanner.models import Disposition

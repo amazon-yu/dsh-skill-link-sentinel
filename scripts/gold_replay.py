@@ -21,9 +21,10 @@ from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE / "scripts"))
 sys.path.insert(0, str(HERE / "skills" / "dsh-skill-link-sentinel"))
 
-from scanner.declaration_lint import lint_repo, render_dependency_section  # noqa: E402
+from declaration_lint import lint_repo, render_dependency_section  # noqa: E402
 
 # repo dir under --clones -> the human note it is being read against
 CANDIDATES = {

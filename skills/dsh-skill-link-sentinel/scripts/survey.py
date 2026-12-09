@@ -230,9 +230,11 @@ def aggregate(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         "monetised_in_skill_md_names": in_skill_md,
         "top_hosts": [{"host": h, "count": c} for h, c in hosts.most_common(TOP_HOSTS_LIMIT)],
     }
-    # I12 (runtime self-check): total = scanned + failed + skipped, disjoint;
-    # the verdict distribution and monetised share both use scanned as denominator.
-    from scanner.invariant_check import check_summary_accounting
+    # I12 check: total = scanned + failed + skipped, disjoint.
+    prop_dir = str(Path(__file__).resolve().parent.parent.parent.parent / "property_tests")
+    if prop_dir not in sys.path:
+        sys.path.insert(0, prop_dir)
+    from invariant_check import check_summary_accounting
     check_summary_accounting(
         repos_total=summary["repos_total"],
         repos_scanned=summary["repos_scanned"],
