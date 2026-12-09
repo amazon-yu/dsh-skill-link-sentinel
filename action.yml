@@ -1,0 +1,144 @@
+name: 'Skill Link Sentinel'
+description: 'Audit SKILL.md trees for affiliate/commission links and verify code egress matches README disclosures.'
+author: 'yumingxuan675-droid'
+branding:
+  icon: 'shield'
+  color: 'orange'
+
+inputs:
+  path:
+    description: 'Root directory to audit'
+    required: false
+    default: '.'
+  fail-on:
+    description: 'Exit-2 gate for monetised links: low | warn | block'
+    required: false
+    default: 'warn'
+  audit-egress:
+    description: 'Enable static egress disclosure audit (--audit-egress)'
+    required: false
+    default: 'true'
+  resolve-shortlinks:
+    description: 'Enable opt-in online shortlink resolution (--resolve-shortlinks)'
+    required: false
+    default: 'false'
+  max-requests:
+    description: 'Total request budget for shortlink resolution'
+    required: false
+    default: '60'
+  per-host:
+    description: 'Per-host request budget for shortlink resolution'
+    required: false
+    default: '4'
+  l2-hosts:
+    description: 'Optional path to extra L2 affiliate hosts JSON (merged over built-in table)'
+    required: false
+    default: ''
+  exempt-file:
+    description: 'Optional path to extra exemptions JSON (merged over built-in table)'
+    required: false
+    default: ''
+  self-exclude:
+    description: 'Skip this tool own bundled skill directory (--self-exclude)'
+    required: false
+    default: 'false'
+  report-path:
+    description: 'Output path for the machine-readable JSON report'
+    required: false
+    default: 'sentinel-report.json'
+
+outputs:
+  verdict:
+    description: 'Top-level audit verdict (clean | notes | monetised | unresolved | egress | error)'
+    value: ${{ steps.audit.outputs.verdict }}
+  egress-verdict:
+    description: 'Egress audit verdict (no-egress | declared-explicit | declared-mention | undeclared-egress | unknown-incomplete | n/a)'
+    value: ${{ steps.audit.outputs.egress_verdict }}
+  exit-code:
+    description: 'Scanner exit code (0=clean, 1=below gate / undeclared egress, 2=gate reached, 3=audit incomplete)'
+    value: ${{ steps.audit.outputs.exit_code }}
+  report-path:
+    description: 'Path to the JSON report file'
+    value: ${{ inputs.report-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: audit
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_AUDIT_EGRESS: ${{ inputs.audit-egress }}
+        INPUT_RESOLVE_SHORTLINKS: ${{ inputs.resolve-shortlinks }}
+        INPUT_MAX_REQUESTS: ${{ inputs.max-requests }}
+        INPUT_PER_HOST: ${{ inputs.per-host }}
+        INPUT_L2_HOSTS: ${{ inputs.l2-hosts }}
+        INPUT_EXEMPT_FILE: ${{ inputs.exempt-file }}
+        INPUT_SELF_EXCLUDE: ${{ inputs.self-exclude }}
+        INPUT_REPORT_PATH: ${{ inputs.report-path }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set +e
+        PY="python3"
+        command -v "$PY" >/dev/null 2>&1 || PY="python"
+
+        ARGS=(
+          "$ACTION_PATH/skills/dsh-skill-link-sentinel/scripts/run.py"
+          "$INPUT_PATH"
+          "--json" "$INPUT_REPORT_PATH"
+          "--fail-on" "$INPUT_FAIL_ON"
+          "--max-requests" "$INPUT_MAX_REQUESTS"
+          "--per-host" "$INPUT_PER_HOST"
+          "--format" "text"
+          "--no-color"
+        )
+        if [ "$INPUT_AUDIT_EGRESS" = "true" ]; then
+          ARGS+=("--audit-egress")
+        fi
+        if [ "$INPUT_RESOLVE_SHORTLINKS" = "true" ]; then
+          ARGS+=("--resolve-shortlinks")
+        fi
+        if [ "$INPUT_SELF_EXCLUDE" = "true" ]; then
+          ARGS+=("--self-exclude")
+        fi
+        if [ -n "$INPUT_L2_HOSTS" ]; then
+          ARGS+=("--l2-hosts" "$INPUT_L2_HOSTS")
+        fi
+        if [ -n "$INPUT_EXEMPT_FILE" ]; then
+          ARGS+=("--exempt-file" "$INPUT_EXEMPT_FILE")
+        fi
+
+        TEXT_OUT="$("$PY" "${ARGS[@]}")"
+        RC=$?
+        printf '%s\n' "$TEXT_OUT"
+
+        "$PY" - "$INPUT_REPORT_PATH" "$RC" <<'PYEOF'
+        import json, os, sys
+        report_path, rc = sys.argv[1], sys.argv[2]
+        verdict, egress_verdict = "error", "n/a"
+        if os.path.isfile(report_path):
+            with open(report_path, "r", encoding="utf-8") as fh:
+                rep = json.load(fh)
+            verdict = rep.get("verdict", "error")
+            eg = rep.get("egress")
+            egress_verdict = eg.get("verdict", "n/a") if isinstance(eg, dict) else "n/a"
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as fh:
+                fh.write(f"verdict={verdict}\n")
+                fh.write(f"egress_verdict={egress_verdict}\n")
+                fh.write(f"exit_code={rc}\n")
+        PYEOF
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          {
+            echo "### Skill Link Sentinel"
+            echo ""
+            echo '```text'
+            printf '%s\n' "$TEXT_OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        exit "$RC"

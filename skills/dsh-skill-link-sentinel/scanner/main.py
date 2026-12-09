@@ -75,13 +75,17 @@ def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int,
     files, cap_skipped = walk_mod.collect(root, keep=keep, limit=_MAX_FILES)
     seen = len(files)
     errors = cap_skipped
+    kept: List[Path] = []
     for p in files:
         try:
             if p.stat().st_size > _MAX_BYTES:
                 errors += 1
+                continue
         except OSError:
             errors += 1
-    return files, seen, errors, cap_skipped
+            continue
+        kept.append(p)
+    return kept, seen, errors, cap_skipped
 
 
 def _read(p: Path) -> Optional[str]:
@@ -201,35 +205,48 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
     # ---- pass 2: short-link resolution (network, opt-in) ----
     net = NetworkMetrics()
     resolved_map: dict = {}
-    if allow_follow:
-        candidates = [s for s in signals if s.tier in (Tier.L2, Tier.L3)]
+    candidates = [s for s in signals if s.tier in (Tier.L1, Tier.L2, Tier.L3)]
+    if allow_follow and candidates:
         # A nested skills/<name>/SKILL.md is as much an entry point as the
         # root one, so match on the basename, not the whole relative path.
         is_skill_md = {id(s): s.source_file.endswith("SKILL.md") for s in candidates}
         repeated: Counter = Counter((s.host, s.path) for s in candidates)
-        queue = build_queue([(priority_score(s.host, s.path, s.params,
-                                             source_is_skill_md=is_skill_md[id(s)],
-                                             repeated=repeated[(s.host, s.path)]), (i, s))
+
+        def _tier_rank(sig: LinkSignal) -> int:
+            # L2 first so generic L1 shorteners never starve affiliate hosts.
+            if sig.tier is Tier.L2:
+                return 0
+            return 1 if sig.tier is Tier.L3 else 2
+
+        queue = build_queue([((_tier_rank(s),) + priority_score(
+                                  s.host, s.path, s.params,
+                                  source_is_skill_md=is_skill_md[id(s)],
+                                  repeated=repeated[(s.host, s.path)]), (i, s))
                              for i, s in enumerate(candidates)])
         budget = Budget(max_requests=max_requests, per_host=per_host, remaining=max_requests)
         used: dict = {}
         for item in queue:
             sig = item[-1]  # queue elements are the (i, s) pairs we passed in
             if budget.remaining <= 0:
-                # The L2 tier itself is what makes the queue position
-                # high-priority; a None entry feeds make_finding's
-                # unresolved path either way — no synthetic marker needed.
                 if sig.tier is Tier.L2:
                     net.budget_exhausted_high_priority += 1
                 else:
                     net.budget_exhausted_low_priority += 1
-                resolved_map[id(sig)] = None
+                resolved_map[id(sig)] = ResolveResult(
+                    original_url=sig.url, status="budget_exhausted")
                 continue
-            ok, _reason = ssrf_precheck(sig.url)
+            ok, reason = ssrf_precheck(sig.url)
             if not ok:
-                net.ssrf_blocked_count += 1
-                resolved_map[id(sig)] = ResolveResult(original_url=sig.url, status="ssrf_blocked",
-                                                      ssrf_blocked=True)
+                is_ssrf = reason == "blocked_private_address"
+                if is_ssrf:
+                    net.ssrf_blocked_count += 1
+                else:
+                    net.precheck_blocked_count += 1
+                resolved_map[id(sig)] = ResolveResult(
+                    original_url=sig.url,
+                    status="ssrf_blocked" if is_ssrf else "precheck_blocked",
+                    ssrf_blocked=is_ssrf,
+                    precheck_reason=reason)
                 continue
             net.shortlink_attempted += 1
             res, budget = resolve_shortlink(sig.url, budget=budget, used=used,
@@ -238,23 +255,51 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
                 net.shortlink_resolved += 1
             else:
                 net.shortlink_unresolved_count += 1
-            net.chain_capped += res.hops > 1
+            net.chain_capped += int(res.hops > 1)
             resolved_map[id(sig)] = res
 
     findings: List[Finding] = []
+    covered: set = set()
     for sig in signals:
-        f = make_finding(sig, resolved_map.get(id(sig)))
+        f = make_finding(sig, resolved_map.get(id(sig)), l2_hosts=l2_hosts)
         if f is not None:
             findings.append(f)
+            covered.add(id(sig))
 
-    # A short link we never looked behind is not evidence of a clean skill:
-    # with the network off, every L1 generic shortener and L3 candidate
-    # becomes a note-level finding so the exit code covers it and the report
-    # cannot call the scan clean.
-    if not allow_follow:
-        offline = [s for s in signals if s.tier in (Tier.L1, Tier.L3)]
-        net.offline_unresolved_candidates = len(offline)
-        findings.extend(make_unresolved_finding(s, "offline") for s in offline)
+    # A short link we never looked behind is not evidence of a clean skill,
+    # whether offline (user chose not to look) or online (DNS/SSRF/budget/HTTP
+    # prevented seeing the destination). Leaving online L1s out turned a dead
+    # bit.ly under --resolve-shortlinks into a false clean (rc=0).
+    unresolved_offline = 0
+    unresolved_total = 0
+    for sig in signals:
+        res = resolved_map.get(id(sig))
+        if res is not None and res.status == "resolved":
+            continue
+        if sig.tier is Tier.L2:
+            if allow_follow:
+                unresolved_total += 1
+            continue
+        if sig.tier not in (Tier.L1, Tier.L3):
+            continue
+        unresolved_total += 1
+        if not allow_follow:
+            unresolved_offline += 1
+        if id(sig) in covered:
+            continue
+        if not allow_follow:
+            reason = "offline"
+        elif res is None or res.status in ("budget_skipped", "budget_exhausted"):
+            reason = "budget"
+        elif getattr(res, "ssrf_blocked", False) or res.status == "ssrf_blocked":
+            reason = "ssrf"
+        elif res.status == "precheck_blocked":
+            reason = "precheck"
+        else:
+            reason = "unresolved"
+        findings.append(make_unresolved_finding(sig, reason))
+    net.offline_unresolved_candidates = unresolved_offline
+    net.unresolved_shortlinks = unresolved_total
 
     findings = sort_findings(merge_findings(findings))
     metrics = Metrics(det=det, network=net, network_enabled=allow_follow,
@@ -381,11 +426,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # tripped: link-side read errors, egress-side unreadable files, or a
     # fatal configuration problem (--l2-hosts) all mean part of the tree was
     # never inspected.
-    code = exit_code_for(findings, fail_on=args.fail_on,
-                         scan_error=(metrics.scan_errors > 0
-                                     or bool(metrics.warnings)
-                                     or (egress is not None and egress.metrics.scan_errors > 0)),
-                         egress=egress)
+    code = exit_code_for(
+        findings,
+        fail_on=args.fail_on,
+        scan_error=(metrics.scan_errors > 0
+                    or bool(metrics.warnings)
+                    or (egress is not None and egress.metrics.scan_errors > 0)),
+        egress=egress,
+        online_unresolved=(args.allow_follow
+                           and (metrics.network.unresolved_shortlinks > 0
+                                or metrics.network.budget_exhausted_high_priority > 0
+                                or metrics.network.shortlink_unresolved_count > 0
+                                or metrics.network.precheck_blocked_count > 0
+                                or metrics.network.ssrf_blocked_count > 0)),
+    )
     return code
 
 

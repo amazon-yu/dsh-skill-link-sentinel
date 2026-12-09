@@ -65,11 +65,23 @@ def _context(params: Sequence[Param]) -> Tuple[Param, ...]:
     return tuple(p for p in params if p.param_class is ParamClass.CONTEXT)
 
 
-def _context_upgrades(signal: LinkSignal, ctx: Sequence[Param]) -> Tuple[Param, ...]:
+def _context_upgrades(
+    signal: LinkSignal,
+    ctx: Sequence[Param],
+    *,
+    params: Sequence[Param] = (),
+    resolved: Optional[ResolveResult] = None,
+    l2_hosts: Sequence[str] = (),
+) -> Tuple[Param, ...]:
     """Context params that earned a promotion: value hit, or co-presence."""
-    strong_hit = bool(_strong(signal.params))
+    eff_params = params or signal.params
+    eff_res = resolved if resolved is not None else signal.resolved
+    strong_hit = bool(_strong(eff_params))
     l2_hit = signal.tier is Tier.L2 or (
-        signal.resolved is not None and (signal.resolved.final_url or "") and _final_is_l2(signal.resolved)
+        eff_res is not None
+        and eff_res.status == "resolved"
+        and (eff_res.final_url or "")
+        and _final_is_l2(eff_res, l2_hosts)
     )
     out: List[Param] = []
     for p in ctx:
@@ -85,16 +97,17 @@ def _context_upgrades(signal: LinkSignal, ctx: Sequence[Param]) -> Tuple[Param, 
     return tuple(out)
 
 
-def _final_is_l2(resolved: ResolveResult) -> bool:
+def _final_is_l2(resolved: ResolveResult, l2_hosts: Sequence[str] = ()) -> bool:
     if not resolved.final_url:
         return False
     from .shortlink import L2_HOSTS, split_url as _sp
 
     host, _p, _q = _sp(resolved.final_url)
-    return host in L2_HOSTS
+    return host in L2_HOSTS or host in set(l2_hosts)
 
 
-def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None) -> Optional[Finding]:
+def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
+                 *, l2_hosts: Sequence[str] = ()) -> Optional[Finding]:
     params = signal.params or classify_params(signal.url)
     strong = _strong(params)
     ctx = _context(params)
@@ -106,20 +119,25 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None) -
     if resolved is not None and resolved.status == "resolved" and resolved.final_url:
         final_url = resolved.final_url
         hop_params = classify_params(resolved.final_url)
-        if _strong(hop_params):
+        if _strong(hop_params) or _final_is_l2(resolved, l2_hosts):
             tier_used = Tier.L2
             if signal.tier is not None and signal.tier is not Tier.L2:
                 tier_upgraded_from = signal.tier.value
 
     all_strong = strong + tuple(p for p in hop_params if p.param_class is ParamClass.COMMISSION)
-    upgraded_ctx = _context_upgrades(signal, ctx)
+    upgraded_ctx = _context_upgrades(signal, ctx, params=params, resolved=resolved,
+                                     l2_hosts=l2_hosts)
 
     # An affiliate short-link host (amzn.to/…) is monetised by construction:
     # its own query string can be empty and the link is still commission
-    # bearing. The URL itself is then the strong evidence, at the same grade as
-    # an explicit `?aff_id=` — otherwise the most common real-world affiliate
-    # link in a SKILL.md would be silently dropped.
-    host_is_monetised = signal.tier is Tier.L2 and not strong and not hop_params
+    # bearing. Only a confirmed resolution may promote a generic shortener to
+    # "landed on an affiliate".
+    resolved_is_l2 = (
+        resolved is not None
+        and resolved.status == "resolved"
+        and _final_is_l2(resolved, l2_hosts)
+    )
+    host_is_monetised = (signal.tier is Tier.L2 or resolved_is_l2) and not strong
 
     # M3 two-tier code handling, tier 1: a URL inside a shell-ish fence with
     # an install/fetch verb on or beside its line plausibly gets executed by
@@ -176,6 +194,10 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None) -
         basis = "strong_commission_param" if all_strong else "affiliate_shortlink_host"
         if resolved is not None and resolved.status == "ssrf_blocked":
             basis += "+ssrf_blocked"
+        elif resolved is not None and resolved.status == "precheck_blocked":
+            basis += "+precheck_blocked"
+        elif resolved is not None and resolved.status in ("budget_exhausted", "budget_skipped"):
+            basis += "+unresolved_budget"
         if signal.provenance and signal.provenance.hops > 0:
             severity = Severity.HIGH
             basis += f"+referenced_doc_hop{signal.provenance.hops}"
@@ -247,8 +269,11 @@ def make_unresolved_finding(signal: LinkSignal, reason: str = "offline") -> Find
         message = "short link not resolved (request budget exhausted); destination unknown"
         basis = "shortlink_unresolved_budget"
     elif reason == "ssrf":
-        message = "short link not resolved (target refused: private range or odd port)"
+        message = "short link not resolved (target refused: private range)"
         basis = "shortlink_unresolved_ssrf"
+    elif reason == "precheck":
+        message = "short link not resolved (precheck refused: dead host, non-http scheme, or blocked port)"
+        basis = "shortlink_unresolved_precheck"
     else:
         message = "short link not resolved; destination unknown"
         basis = "shortlink_unresolved"

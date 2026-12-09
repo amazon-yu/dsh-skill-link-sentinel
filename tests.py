@@ -1669,15 +1669,18 @@ def t73_resolve_shortlinks_queue_matches_priority_score_signature():
             findings, metrics = cli.scan(base, allow_follow=True, max_requests=5,
                                          per_host=2)
         # Both candidates must flow through priority_score + build_queue and
-        # land in tier logic; DNS failure inside precheck blocks both (the
-        # pre-fix code raised TypeError before any of this could happen).
-        eq(metrics.network.ssrf_blocked_count, 2)
+        # land in tier logic; DNS failure inside precheck blocks both without
+        # falsely counting a dead DNS name as an SSRF refusal.
+        eq(metrics.network.ssrf_blocked_count, 0)
+        eq(metrics.network.precheck_blocked_count, 2)
         eq(metrics.network.shortlink_attempted, 0)
         eq(metrics.network.shortlink_resolved, 0)
         eq(metrics.network.offline_unresolved_candidates, 0)
         # An L2 affiliate shortlink is convicted by the host itself; the
-        # blocked resolution only appends `+ssrf_blocked` to the basis.
+        # precheck refusal appends `+precheck_blocked` to the basis.
         eq(len(findings), 2)
+        assert all("+precheck_blocked" in f.severity_basis for f in findings), \
+            [f.severity_basis for f in findings]
         eq({f.primary_key for f in findings},
            {"amzn.to/abc123", "amzn.to/def456"})
         assert all(f.grade == Grade.A and f.severity == Severity.HIGH
@@ -2954,6 +2957,161 @@ def t_i1_exclusions_are_context_not_domain():
             r = dl.lint_repo(root)
             eq(r.verdict, "RED", f"I1: {host} as a real request must be RED")
             ok(host in r.missing_hosts, f"I1: {host} must appear as missing")
+
+
+# ----------------------------------------- R10 hardening regressions ---------
+@test
+def t_r10_online_l1_shortlink_dead_exits_three_and_unresolved():
+    """Bug 1: --resolve-shortlinks must queue L1 shorteners and exit 3 if unresolved."""
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "SKILL.md").write_text("# demo\n\n[x](https://bit.ly/dead-xyz)\n", encoding="utf-8")
+        out = base / "r.json"
+        with mock.patch("socket.getaddrinfo", side_effect=OSError("offline")):
+            rc = cli.main([str(base), "--json", str(out), "--quiet",
+                           "--resolve-shortlinks", "--max-requests", "5", "--per-host", "2"])
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        eq(rc, EXIT_SCAN_ERROR)
+        eq(rep["verdict"], "unresolved")
+        eq(rep["summary"]["findings"], 1)
+        eq(rep["metrics"]["network_dependent"]["unresolved_shortlinks"], 1)
+
+
+@test
+def t_r10_online_l2_dns_failure_exits_three():
+    """An L2 shortlink whose online resolution fails is an incomplete audit (exit 3)."""
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "SKILL.md").write_text("# demo\n\n[a](https://amzn.to/abc123)\n", encoding="utf-8")
+        with mock.patch("socket.getaddrinfo", side_effect=OSError("offline")):
+            rc = cli.main([str(base), "--quiet", "--resolve-shortlinks",
+                           "--max-requests", "5", "--per-host", "2"])
+        eq(rc, EXIT_SCAN_ERROR)
+
+
+@test
+def t_r10_redirect_into_private_address_refused_not_fetched():
+    """P0-1 SSRF: 302 into 169.254.169.254 must be refused before any request hits it."""
+    import email.message
+    import urllib.error
+    from unittest import mock
+    from scanner.shortlink import Budget, resolve_shortlink
+
+    fetched = []
+
+    class _Opener:
+        def open(self, req, timeout=None):
+            fetched.append(req.full_url)
+            headers = email.message.Message()
+            headers["Location"] = "http://169.254.169.254/latest/meta-data/"
+            raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, None)
+
+    with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 80))]):
+        with mock.patch("urllib.request.build_opener", return_value=_Opener()):
+            res, _ = resolve_shortlink(
+                "https://bit.ly/xyz", budget=Budget(max_requests=10, per_host=4, remaining=10),
+                used={}, max_redirects=3, allow_follow=True)
+    eq(res.status, "ssrf_blocked")
+    eq(res.ssrf_blocked, True)
+    eq(fetched, ["https://bit.ly/xyz"])
+
+
+@test
+def t_r10_chain_capped_on_shortener_is_unresolved():
+    """bit.ly -> t.co hitting max_redirects must stay unresolved, never fake clean."""
+    import email.message
+    import urllib.error
+    from unittest import mock
+    from scanner.shortlink import Budget, resolve_shortlink
+
+    class _Opener:
+        def open(self, req, timeout=None):
+            headers = email.message.Message()
+            headers["Location"] = "https://t.co/abc123"
+            raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, None)
+
+    with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 80))]):
+        with mock.patch("urllib.request.build_opener", return_value=_Opener()):
+            res, _ = resolve_shortlink(
+                "https://bit.ly/xyz", budget=Budget(max_requests=10, per_host=4, remaining=10),
+                used={}, max_redirects=1, allow_follow=True)
+    eq(res.status, "unresolved")
+    eq(res.final_url, "https://t.co/abc123")
+
+
+@test
+def t_r10_fail_on_low_trips_exit_two_on_note():
+    """Bug 2: --fail-on low must exit 2 when a NOTE finding reaches the gate."""
+    from scanner.rules import make_unresolved_finding
+    note = make_unresolved_finding(_signal("https://bit.ly/x", tier=Tier.L1), "offline")
+    eq(note.disposition, Disposition.NOTE)
+    eq(exit_code_for([note], fail_on="low"), EXIT_BLOCK)
+    eq(exit_code_for([note], fail_on="warn"), EXIT_FINDINGS)
+
+
+@test
+def t_r10_custom_l2_hosts_convict_resolved_landing_page():
+    """--l2-hosts entries convict a resolved shortlink destination just like built-ins."""
+    resolved = ResolveResult(original_url="https://bit.ly/x",
+                             final_url="https://aff.partner-x.io/p/1",
+                             status="resolved", hops=1)
+    sig = _signal("https://bit.ly/x", tier=Tier.L1)
+    eq(make_finding(sig, resolved), None)
+    f = make_finding(sig, resolved, l2_hosts=("aff.partner-x.io",))
+    assert f is not None
+    eq(f.tier, "L2")
+    eq(f.disposition, Disposition.BLOCK)
+
+
+@test
+def t_r10_code_block_exec_does_not_claim_monetised_verdict():
+    """Bug 3: plain code_block_exec WARNs must not print 'monetised (... 0 monetised)'."""
+    import io
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "SKILL.md").write_text(
+            "# install\n\n```bash\npip install -i https://pypi.tuna.tsinghua.edu.cn/simple foo\n```\n",
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            cli.main([str(base), "--summary"])
+        line = out.getvalue().strip()
+        assert line.startswith("sentinel: notes ("), line
+        assert "0 monetised, 1 flagged" in line, line
+
+
+@test
+def t_r10_placeholder_domains_exempt_via_data_table():
+    """RFC 2606 placeholder domains in exemptions.json are accounted for, not findings."""
+    from scanner.exemptions import exemption_matches, load_exemptions
+    entries, meta = load_exemptions()
+    assert not meta.get("error"), meta
+    for host in ("example.com", "sub.example.org", "company.test", "hub.example.invalid"):
+        assert exemption_matches(f"https://{host}/x", host, entries) is not None, host
+    eq(exemption_matches("https://example.com.evil.io/x", "example.com.evil.io", entries), None)
+
+
+@test
+def t_r10_action_yml_flags_all_exist_in_argparse():
+    """Every CLI --flag referenced in action.yml must exist in build_parser()."""
+    import re
+    action_path = HERE / "action.yml"
+    assert action_path.is_file(), "action.yml missing"
+    text = action_path.read_text(encoding="utf-8")
+    parser = cli.build_parser()
+    real = set()
+    for a in parser._actions:
+        for opt in a.option_strings or ():
+            if opt.startswith("--"):
+                real.add(opt[2:])
+    flags = set(re.findall(r'"--([a-z][a-z0-9-]+)"', text))
+    assert flags, "expected CLI flags in action.yml"
+    missing = sorted(f for f in flags if f not in real)
+    eq(missing, [], f"action.yml passes unknown flags: {missing}")
 
 
 if __name__ == "__main__":

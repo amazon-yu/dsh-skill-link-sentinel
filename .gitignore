@@ -6,3 +6,10 @@ report.json
 build/
 dist/
 *.egg-info/
+
+# local review / scratch artifacts
+.brief.md
+*.diff
+fix2-review.txt
+muse-round*.md
+review-*.md

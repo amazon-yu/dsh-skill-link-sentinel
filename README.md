@@ -1,5 +1,12 @@
 # dsh-skill-link-sentinel
 
+[![CI](https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/actions/workflows/ci.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen)
+![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)
+
+**简体中文** | [English](README.en.md)
+
 审计一棵 `SKILL.md` 目录树，找出其中的**返佣 / 推广 / 联盟（affiliate、commission）链接**，输出可机器读取的 JSON 报告和进程退出码。
 
 它回答两个问题：
@@ -20,8 +27,15 @@
 | 工具 | 查什么 |
 | --- | --- |
 | SkillSpector / SkillsGuard / SkillScan | 恶意代码、prompt injection、泄露的密钥 |
+| `lychee` / `markdown-link-check` | 死链 / 链接存活性探测 |
 | DSH 官方市场 | 安装后的动态行为审计 |
 | **本工具** | **返佣归因（谁在赚你的钱）+ 披露核验（代码连的 host 是否在仓库自己的文字里点过名）** |
+
+### 三条核心不变量
+
+1. **tier 不能绕过矩阵降级**：L2 联盟短链主机（如 `amzn.to`）本身就能定罪；L3 形态学候选必须解析落点后才能定性；最终处置（`block`/`warn`/`note`/`suppress`）一律由 `scanner/rules.py` 的 `grade × severity` 矩阵决定。
+2. **`report.py` 不许改 finding**：同一目录树离线两次运行必须逐字节一致，可直接作为审计证据存档，并由 `invariant_check.py` / `oracle.py` 自检。
+3. **宁可退 `3`，也不假装看过**：文件不可读/超限、命中 2 万文件上限、`--resolve-shortlinks` 留下未解析短链、或外发审计遇到无法归因的 client 别名时一律退 `3`。
 
 分工，不竞争：安全扫描器回答「有没有恶意」，本工具回答「钱流向谁、行为有没有被说出来」。两者可以先后跑在同一棵树上。这种互补是结构性的，值得说破：同一仓库完全可能同时得到本工具的 `declared` 和 SkillSpector 的 REJECT——**不矛盾**，因为两边问的问题不同——一个问 *who profits, and does it tell you*（返佣归因与披露核验），一个问 *is it malicious*（恶意代码与注入）。一个把返佣链接写得明明白白的仓库是「言行一致」，但依然可能是恶意的；反过来，一个无返佣的仓库也可能在偷偷外发。
 
@@ -41,10 +55,14 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 
 ```yaml
 # .github/workflows/audit.yml
-- name: affiliate & disclosure audit
-  run: |
-    pip install . && dsh-skill-link-sentinel ./skills --audit-egress --summary
+- uses: yumingxuan675-droid/dsh-skill-link-sentinel@main
+  with:
+    path: ./skills
+    audit-egress: 'true'
+    fail-on: warn
 ```
+
+仓库根自带零依赖 GitHub Composite Action（`action.yml`），会自动写入 Job Summary 并输出 `verdict` / `egress-verdict` / `exit-code`；也可直接用 `pip install . && dsh-skill-link-sentinel ./skills --audit-egress --summary` 运行。
 
 `::warning::` 会直接出现在 GitHub Actions 的注解区（host 点了名但没写用途）；未声明外发与返佣链接让 job 变红。作者对照报告把 README 补齐——五态 verdict 里的 `declared-explicit` 就是「文档把代码的外发行为说完整了」的机器可验证状态。
 
@@ -54,7 +72,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/that-skill --audit
 
 > 口径版本：本节普查数字由扫描器 commit [9eae91f](https://github.com/yumingxuan675-droid/dsh-skill-link-sentinel/commit/9eae91f) 产出（五态 verdict、离线模式、未解析短链）。此后扫描器的行为修复见各 commit；数字不随扫描器演进静默重算，重跑须换节并标注新口径。
 
-本工具在真实生态上跑过一轮普查：对 [awesome-dsh-plugin](https://github.com/yumingxuan675-droid/awesome-dsh-plugin) 名录收录的 149 个 DSH 插件仓库做全量浅克隆审计（1 仓已不存在，实扫 148 仓；离线模式，未解析短链）。逐仓结果与复现命令见 <D:\workspace\survey-r1\>（本仓库只收录口径与结论）。
+本工具在真实生态上跑过一轮普查：对 [awesome-dsh-plugin](https://github.com/yumingxuan675-droid/awesome-dsh-plugin) 名录收录的 149 个 DSH 插件仓库做全量浅克隆审计（1 仓已不存在，实扫 148 仓；离线模式，未解析短链）。
 
 发布口径只有一个源：`scripts/export_census.py` 从逐仓 results 生成一份 JSON 聚合，`--md` 再从**同一个 dict** 派生人类可读表——两份输出不可能对不上。`survey.py` 的 `summary.json`/`summary.md` 是单次运行的诊断快照，每次跑都会被覆盖，不作为发布数字。
 
@@ -380,7 +398,7 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --fail-on block ||
 
 ## 已知边界
 
-- **不做网络抓取式判定**：不访问普通网页，只看链接文本本身的结构；短链只在显式开启后解析，且有预算上限。
+- **不做普通 URL 探活 / 死链检查**：既不访问普通网页，也不替死链检查器干活（那是 `lychee` 的职责）；表外普通域名即使已失效也不会消耗短链解析预算，短链只在显式开启 `--resolve-shortlinks` 后解析且有预算上限。
 - **不做语义判定**：无法判断「这个链接虽然没参数但作者显然在带货」。它只认结构证据。
 - **L2 表是人工策展**：新的联盟短链域名出现后需要更新 `data/l2_hosts.json`。
 - **形态学规则会给出假阳性**：`partner-track.net` 这类命中是靠词形，不是靠官方名单；这类结果在 metrics 里单独计数，建议人工复核。
@@ -428,7 +446,8 @@ python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --compact | jq .ve
 无 pytest 依赖，自带运行器：
 
 ```bash
-python tests.py                       # 122 个用例，从仓库根运行
+python tests.py                       # 140 个用例，从仓库根运行
+python probe_exit.py                  # 13 个退出码与 verdict 不变量探针
 pip install hypothesis                # 属性套件依赖（运行时本身只用标准库）
 python property_tests/main.py         # 21 条属性（19 条原有 + 通知表 2 条）
 ```
@@ -445,6 +464,8 @@ python property_tests/main.py         # 21 条属性（19 条原有 + 通知表 
 index.js                      DSH 插件入口：把下面这个 skill 注册给 harness
 package.json                  dsh.bundle → ./cordis.patch.yml
 cordis.patch.yml              插件装载补丁
+action.yml                    零依赖 GitHub Composite Action（CI 一键接入）
+README.en.md                  英文文档
 skills/dsh-skill-link-sentinel/
   SKILL.md                    技能说明（插件加载面，零执行零联网）
   scanner/
@@ -453,8 +474,12 @@ skills/dsh-skill-link-sentinel/
     models.py                 纯数据结构，零依赖（其他模块都依赖它）
     extract.py                URL 提取 + 全部本地排除规则
     params.py                 三层参数表 + 逐 URL 分类器
-    shortlink.py              短链 tier 判定、优先级队列、SSRF 预检、解析
+    shortlink.py              短链 tier 判定、优先级队列、逐跳 SSRF 预检、解析
     egress.py                 外发审计：sink 配对 + 五态披露判定（explicit/mention）+ granularity/severity 定格
+    exemptions.py             数据驱动豁免表加载与哈希绑定
+    declaration_lint.py       I1 披露 lint（依赖/产物/灰区/FP 分层）
+    invariant_check.py        I4/I5/I11/I12 运行时自检
+    oracle.py                 独立 L2 oracle（I1/I7 报告真实性核验）
     humanize.py               text 渲染 + summary 行
     walk.py                   单一有界目录遍历（四处调用点共用）
     provenance.py             引用链与来源归属
@@ -462,13 +487,15 @@ skills/dsh-skill-link-sentinel/
     report.py                 报告组装与序列化（不改变任何 finding）
     main.py                   扫描流水线（pass 1 离线 / pass 2 联网）
   data/l2_hosts.json          外挂 L2 主机表（形状镜像内建表，内建权威）
+  data/exemptions.json        内建豁免表（含 W3C/schema/MDN 与 RFC 2606 占位域，只增不减）
   data/public_suffixes.json   外挂公共后缀表（共享托管的注册人分界，内建权威）
   data/severity-map.json      egress 判级契约：verdict × granularity 12 格（坏表硬失败）
   data/registered-domains.json  注册域后缀表（granularity 的 suffix 匹配与披露核对用）
   scripts/run.{py,sh,ps1,cmd} 启动器（把 scanner 放进 sys.path 后转发参数）
-tests.py                      113 用例
+tests.py                      140 用例
+probe_exit.py                 13 场景退出码探针
 ```
 
-模块之间单向依赖：`types` 无依赖，`extract`/`params`/`shortlink` 只依赖 `types`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。
+模块之间单向依赖：`models.py` 无依赖，`extract`/`params`/`shortlink` 只依赖 `models.py`，`rules` 在其上，`report` 只做排序聚合，`main` 串起来。`report.py` 不允许改 finding——这是让「同一棵树两次跑出逐字节一致报告」成立的前提。
 
 > 别直接执行 `scanner/main.py` 这个文件：以脚本方式启动会把 `scanner/` 放上 `sys.path[0]`，包内模块可能与标准库同名冲突（`types.py` 曾因此遮蔽标准库的 `types`，已改名 `models.py`）。永远走 `scripts/run.*`、`python -m scanner`（cwd 在 skill 根目录时）或 pip 装出来的 console script。

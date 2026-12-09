@@ -86,7 +86,11 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
     # --- link audit one-liner --------------------------------------------------
     findings = report.get("findings", []) or []
     grades = summary.get("by_grade", {})
-    monetised = sum(1 for f in findings if f.get("grade") == "A")
+    monetised = sum(
+        1 for f in findings
+        if f.get("grade") == "A"
+        or (f.get("evidence") or {}).get("severity_basis") == "code_block_monetised_exec"
+    )
     net_part = f"resolved {net.get('shortlink_resolved', 0)}/{net.get('shortlink_attempted', 0)}" \
         if report.get("network_enabled") else "offline"
     out.append(
@@ -182,8 +186,13 @@ def format_summary_line(report: Dict) -> str:
     verdict = report.get("verdict", "error")
     det = (report.get("metrics", {}).get("deterministic") or {})
     findings = report.get("findings", []) or []
-    monetised = sum(1 for f in findings if f.get("grade") == "A")
+    monetised = sum(
+        1 for f in findings
+        if f.get("grade") == "A"
+        or (f.get("evidence") or {}).get("severity_basis") == "code_block_monetised_exec"
+    )
+    extra = f", {len(findings)} flagged" if (findings and monetised == 0) else ""
     egress = report.get("egress")
     egress_part = f"egress={egress['verdict']}" if egress else "egress=n/a"
     return (f"sentinel: {verdict} ({det.get('candidates_raw', 0)} links, "
-            f"{monetised} monetised, {egress_part})")
+            f"{monetised} monetised{extra}, {egress_part})")

@@ -342,6 +342,19 @@ def nested_hit(url: str, l2_hosts: Sequence[str] = ()) -> Tuple[bool, Optional[s
     return False, None, ()
 
 
+def _precheck_result(original_url: str, reason: str):
+    """A refusal that never touched the network, typed by why it refused."""
+    from .models import ResolveResult
+
+    is_ssrf = reason == "blocked_private_address"
+    return ResolveResult(
+        original_url=original_url,
+        status="ssrf_blocked" if is_ssrf else "precheck_blocked",
+        ssrf_blocked=is_ssrf,
+        precheck_reason=reason,
+    )
+
+
 def resolve_shortlink(
     url: str,
     *,
@@ -352,13 +365,13 @@ def resolve_shortlink(
     l2_hosts: Sequence[str] = (),
     timeout: float = 5.0,
 ) -> Tuple[object, Budget]:
-    """One-hop resolution with SSRF checks on every hop. Never raises."""
+    """One-hop resolution with SSRF checks on *every* hop. Never raises."""
     from .models import ResolveResult
 
     host, path, query = split_url(url)
     allowed, reason = ssrf_precheck(url)
     if not allowed:
-        return ResolveResult(original_url=url, status="ssrf_blocked", ssrf_blocked=True), budget
+        return _precheck_result(url, reason), budget
 
     ok, budget = budget.spend(host, used)
     if not ok:
@@ -370,36 +383,46 @@ def resolve_shortlink(
 
     import urllib.error
     import urllib.request
+    from urllib.parse import urljoin
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        # `urlopen` follows redirects internally before our loop can precheck
+        # them (SSRF bypass to 169.254.169.254) and collapses hops into one URL.
+        # Returning None surfaces every 3xx as an HTTPError we validate hop by hop.
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    l2_set = L2_HOSTS | set(l2_hosts)
     current = url
     hops = 0
-    while hops < max_redirects:
+    while True:
         allowed, reason = ssrf_precheck(current)
         if not allowed:
-            return ResolveResult(original_url=url, status="ssrf_blocked", ssrf_blocked=True), budget
+            return _precheck_result(url, reason), budget
         try:
-            req = urllib.request.Request(current, method="HEAD", headers={"User-Agent": "dsh-skill-link-sentinel/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-                final = resp.geturl() or current
+            req = urllib.request.Request(
+                current, method="HEAD",
+                headers={"User-Agent": "dsh-skill-link-sentinel/1.0"})
+            with opener.open(req, timeout=timeout) as resp:  # noqa: S310
+                landed = resp.geturl() or current
+                return ResolveResult(original_url=url, final_url=landed,
+                                     status="resolved", hops=hops), budget
         except urllib.error.HTTPError as exc:
-            final = exc.geturl() if hasattr(exc, "geturl") else current
+            location = exc.headers.get("Location") if exc.headers else None
+            if exc.code not in (301, 302, 303, 307, 308) or not location:
+                return ResolveResult(original_url=url, status="unresolved",
+                                     hops=hops), budget
+            nxt = urljoin(current, location.strip())
+            hops += 1
+            if hops > max_redirects:
+                fh, _fp, _fq = split_url(nxt)
+                if fh in l2_set:
+                    return ResolveResult(original_url=url, final_url=nxt,
+                                         status="resolved", hops=hops), budget
+                # Still inside the shortener network — destination was never seen.
+                return ResolveResult(original_url=url, final_url=nxt,
+                                     status="unresolved", hops=hops), budget
+            current = nxt
         except (urllib.error.URLError, OSError, ValueError):
             return ResolveResult(original_url=url, status="unresolved", hops=hops), budget
-        if final == current:
-            break
-        hops += 1
-        current = final
-        if hops >= max_redirects:
-            fh, _fp, _fq = split_url(current)
-            if fh in L1_HOSTS or fh in L2_HOSTS or fh in set(l2_hosts):
-                # still another shortener: cap the chain
-                return ResolveResult(original_url=url, final_url=current, status="resolved", hops=hops), budget
-            break
-
-    fh, _fp, _fq = split_url(current)
-    final_host = fh
-    if current != url and (final_host in L2_HOSTS or final_host in set(l2_hosts)):
-        return ResolveResult(original_url=url, final_url=current, status="resolved", hops=hops), budget
-    if current != url:
-        return ResolveResult(original_url=url, final_url=current, status="resolved", hops=hops), budget
-    return ResolveResult(original_url=url, status="unresolved", hops=hops), budget

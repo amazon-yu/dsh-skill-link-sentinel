@@ -274,8 +274,9 @@ look, **C** contextual, reported but not actionable.
 
 - **UTM is not evidence.** `utm_*`, `gclid`, `fbclid`, `msclkid`, `mc_cid` land in
   metrics only. If they produced findings, every marketing team's docs would fail.
-- **Weak parameters cannot convict alone.** `ref`, `spm`, `from`, `affid` need a
-  strong commission parameter or an L2 host alongside them.
+- **Weak parameters cannot convict alone.** `ref`, `spm`, `from`, `partner` need a
+  strong commission parameter or an L2 host alongside them. (`affid` is treated
+  as a strong commission parameter alongside `aff_id`.)
 - **L2 hosts convict on their own.** `amzn.to/abc123` has a clean query string,
   but the host *is* the monetisation. Treating it as a maybe would let the one
   link class that matters most exit clean.
@@ -300,6 +301,10 @@ look, **C** contextual, reported but not actionable.
 - `--audit-egress` only sees what is written literally in the source. Obfuscated
   sinks, dynamically built hostnames, and native binaries are outside what a
   regex over text can claim.
+- It does not probe ordinary URLs for liveness or broken links (that is a link
+  checker's job, such as `lychee`). An off-list host with no commission params
+  and no shortlink morphology stays out of scope rather than consuming
+  shortlink resolution budget.
 - The L2 host table in `data/l2_hosts.json` is hand-curated. It has no signature;
   `--l2-hosts` exists so you can supply your own.
 

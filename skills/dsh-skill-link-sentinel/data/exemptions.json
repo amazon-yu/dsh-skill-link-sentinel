@@ -4,6 +4,11 @@
   "entries": [
     {"url": "w3.org", "reason": "W3C namespace/schema references in documentation"},
     {"url": "schema.org", "reason": "schema.org structured-data references in documentation"},
-    {"url": "developer.mozilla.org", "reason": "MDN documentation links in examples"}
+    {"url": "developer.mozilla.org", "reason": "MDN documentation links in examples"},
+    {"url": "example.com", "reason": "RFC 2606 reserved example domain"},
+    {"url": "example.org", "reason": "RFC 2606 reserved example domain"},
+    {"url": "example.net", "reason": "RFC 2606 reserved example domain"},
+    {"url": "invalid", "reason": "RFC 2606 reserved .invalid TLD"},
+    {"url": "test", "reason": "RFC 2606 reserved .test TLD"}
   ]
 }

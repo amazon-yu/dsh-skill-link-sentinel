@@ -112,6 +112,17 @@ def overall_verdict(link_verdict: str, egress_verdict: Optional[str] = None) -> 
     return link_verdict
 
 
+def _is_monetised_finding(f: Finding) -> bool:
+    """True when a finding represents real monetisation/attribution evidence
+    (excluding unresolved-shortlink bookkeeping notes and plain non-affiliate
+    code_block_exec shell URLs)."""
+    if f.severity_basis.startswith("shortlink_unresolved"):
+        return False
+    if f.severity_basis == "code_block_exec":
+        return False
+    return True
+
+
 def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "warn") -> str:
     """One word that answers "can I trust this result?".
 
@@ -122,11 +133,17 @@ def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "war
     """
     if metrics.scan_errors > 0 or metrics.warnings:
         return "error"
-    if metrics.network.offline_unresolved_candidates > 0:
-        return "unresolved"
     gate_rank = _GATE_RANK.get(fail_on, _GATE_RANK["warn"])
-    if any(_DISP_RANK[f.disposition] >= gate_rank for f in findings):
+    # A confirmed monetisation finding at or above the gate outranks an
+    # unresolved shortlink count, while bookkeeping notes (shortlink_unresolved*)
+    # and plain non-affiliate shell URLs (code_block_exec) must never label a
+    # repo "monetised".
+    if any(_DISP_RANK[f.disposition] >= gate_rank and _is_monetised_finding(f)
+           for f in findings):
         return "monetised"
+    if (metrics.network.offline_unresolved_candidates > 0
+            or getattr(metrics.network, "unresolved_shortlinks", 0) > 0):
+        return "unresolved"
     if findings:
         return "notes"
     return "clean"
@@ -224,9 +241,11 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
                 "budget_exhausted_high_priority": net.budget_exhausted_high_priority,
                 "budget_exhausted_low_priority": net.budget_exhausted_low_priority,
                 "ssrf_blocked_count": net.ssrf_blocked_count,
+                "precheck_blocked_count": getattr(net, "precheck_blocked_count", 0),
                 "unwrap_hit_count": net.unwrap_hit_count,
                 "chain_capped": net.chain_capped,
                 "offline_unresolved_candidates": net.offline_unresolved_candidates,
+                "unresolved_shortlinks": getattr(net, "unresolved_shortlinks", 0),
             },
         },
         "findings": [_finding_to_dict(f) for f in ordered],
@@ -341,8 +360,21 @@ def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = 
 
 
 def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error: bool = False,
-                  egress: Optional[EgressResult] = None) -> int:
-    if scan_error:
+                  egress: Optional[EgressResult] = None,
+                  online_unresolved: bool = False) -> int:
+    egress_scan_error = (
+        egress is not None
+        and getattr(getattr(egress, "metrics", None), "scan_errors", 0) > 0
+    )
+    if scan_error or online_unresolved or egress_scan_error:
+        check_exit_code(
+            actual=EXIT_SCAN_ERROR,
+            dispositions=[f.disposition.value for f in findings],
+            fail_on=fail_on,
+            scan_error=(scan_error or egress_scan_error),
+            egress_verdict=egress.verdict if egress else None,
+            online_unresolved=online_unresolved,
+        )
         return EXIT_SCAN_ERROR
     gate_rank = _GATE_RANK.get(fail_on, _GATE_RANK["warn"])
     # Findings below the gate still exit 1 rather than 0: the report contains
@@ -350,7 +382,9 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
     worst = EXIT_FINDINGS if findings else EXIT_OK
     for f in findings:
         if _DISP_RANK[f.disposition] >= gate_rank:
-            worst = EXIT_BLOCK if _DISP_RANK[f.disposition] >= _DISP_RANK[Disposition.WARN] else EXIT_FINDINGS
+            # Reaching the caller's chosen gate IS an exit-2 gate trip,
+            # including `--fail-on low` matching NOTE findings.
+            worst = EXIT_BLOCK
             break
     if egress is not None and worst < EXIT_SCAN_ERROR:
         # The link audit found nothing worth failing on, but the egress audit
@@ -362,10 +396,6 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
         if promotion is not None:
             # Monotone join (I11): an egress promotion raises the floor, it
             # must never LOWER a verdict the link audit already reached.
-            # Assignment here used to demote EXIT_BLOCK(2) to
-            # EXIT_FINDINGS(1) for undeclared-egress — caught by the P-Exit
-            # exhaustive differential property. max() keeps the four-code
-            # contract in step with independent expected_exit_code().
             worst = max(worst, promotion[1])
     # I5 (runtime self-check): a second, independent contract computation must
     # agree with the table-driven result above. Keeping the check here (rather
@@ -376,5 +406,6 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
         fail_on=fail_on,
         scan_error=scan_error,
         egress_verdict=egress.verdict if egress else None,
+        online_unresolved=online_unresolved,
     )
     return worst

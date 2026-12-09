@@ -92,6 +92,7 @@ def expected_exit_code(
     fail_on: str = "warn",
     scan_error: bool = False,
     egress_verdict: Optional[str] = None,
+    online_unresolved: bool = False,
 ) -> int:
     """Second, independent computation of exit_code_for()'s contract.
 
@@ -103,14 +104,14 @@ def expected_exit_code(
     like "block"/"warn"/"note"), so callers pass ``[f.disposition.value ...]``
     without needing the Finding dataclass to be a Mapping.
     """
-    if scan_error:
+    if scan_error or online_unresolved:
         return EXIT_SCAN_ERROR
     gate = _GATE_RANK.get(fail_on, _GATE_RANK["warn"])
     worst = EXIT_FINDINGS if dispositions else EXIT_OK
     for disp in dispositions:
         rank = _SEVERITY_RANK.get(str(disp), 0)
         if rank >= gate:
-            worst = EXIT_BLOCK if rank >= _SEVERITY_RANK["warn"] else EXIT_FINDINGS
+            worst = EXIT_BLOCK
             break
     if egress_verdict == "unknown-incomplete":
         return EXIT_SCAN_ERROR
@@ -127,6 +128,7 @@ def check_exit_code(
     scan_error: bool = False,
     egress_verdict: Optional[str] = None,
     provisional: bool = False,
+    online_unresolved: bool = False,
 ) -> None:
     """Assert the emitted exit code equals the independent contract value.
 
@@ -136,14 +138,15 @@ def check_exit_code(
     """
     expected = expected_exit_code(
         dispositions=dispositions, fail_on=fail_on, scan_error=scan_error,
-        egress_verdict=egress_verdict,
+        egress_verdict=egress_verdict, online_unresolved=online_unresolved,
     )
     if int(actual) != expected:
         raise InvariantViolation(
             "I5",
             f"exit code {actual} != contract {expected} "
             f"(fail_on={fail_on}, findings={len(dispositions)}, "
-            f"egress={egress_verdict!r}, provisional={provisional})",
+            f"egress={egress_verdict!r}, provisional={provisional}, "
+            f"online_unresolved={online_unresolved})",
         )
 
 

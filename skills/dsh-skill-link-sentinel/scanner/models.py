@@ -64,10 +64,11 @@ class Param:
 class ResolveResult:
     original_url: str
     final_url: Optional[str] = None
-    status: str = "unresolved"   # resolved | unresolved | ssrf_blocked | budget_skipped
+    status: str = "unresolved"   # resolved | unresolved | ssrf_blocked | precheck_blocked | budget_skipped | budget_exhausted
     hops: int = 0
     nested_affiliate: bool = False
     ssrf_blocked: bool = False
+    precheck_reason: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -166,12 +167,14 @@ class NetworkMetrics:
     budget_exhausted_high_priority: int = 0
     budget_exhausted_low_priority: int = 0
     ssrf_blocked_count: int = 0
+    precheck_blocked_count: int = 0
     unwrap_hit_count: int = 0
     chain_capped: int = 0
     # Short links seen but never resolved because network resolution was off.
     # A clean verdict is impossible while this is non-zero: the one link class
     # that always hides its destination is also the class that pays the author.
     offline_unresolved_candidates: int = 0
+    unresolved_shortlinks: int = 0
 
 
 @dataclass(frozen=True)
