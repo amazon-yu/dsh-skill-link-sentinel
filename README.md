@@ -27,14 +27,24 @@
 
 **Agent 直接挂载**：将 `skills/dsh-skill-link-sentinel/` 复制到任意支持 `SKILL.md` 的 Agent 技能目录（如 `~/.claude/skills/`、`.agents/skills/` 或 DSH `skills/`）即可使用，核心扫描器无任何框架耦合（仓库根 `index.js` 仅用于 DSH 自动注册）。
 
+**未发布到 PyPI / npm registry**——`pip install dsh-skill-link-sentinel` 与 `npm install dsh-skill-link-sentinel` 都会 404。可用的安装方式只有下面三种：
+
 ```bash
-# 克隆即跑
+# 1) 克隆即跑（不安装）
+git clone https://github.com/amazon-yu/dsh-skill-link-sentinel
+cd dsh-skill-link-sentinel
 python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/skill --audit-egress --format text
 
-# 或装成全局命令
+# 2) 克隆后本地安装成全局命令
 python -m pip install .
 dsh-skill-link-sentinel /path/to/skill --audit-egress --json report.json
+
+# 3) 直接引用 git 或 Release 上的 wheel（tag 发布后可用）
+python -m pip install "dsh-skill-link-sentinel @ git+https://github.com/amazon-yu/dsh-skill-link-sentinel@v1.1.2"
+python -m pip install https://github.com/amazon-yu/dsh-skill-link-sentinel/releases/download/v1.1.2/dsh_skill_link_sentinel-1.1.2-py3-none-any.whl
 ```
+
+DSH 侧同理：`npm install github:amazon-yu/dsh-skill-link-sentinel#v1.1.2`（未发布到 npm registry）。
 
 GitHub Actions 接入（复用仓库根的 `action.yml`）：
 
@@ -66,7 +76,7 @@ dsh-skill-link-sentinel [root]
   --fail-on {low,warn,block}   退出码 2 的闸门（默认 warn，只作用于链接发现）
   --resolve-shortlinks         显式联网解析短链（别名 --network，默认关闭）
   --max-requests N             短链总请求预算（默认 60）
-  --per-host N                 单主机请求预算（默认 4）
+  --per-host N                 单主机请求预算（默认 4）；超出部分记为 per_host_skipped，退 1 不退 3
   --audit-egress               开启静态外发与披露核验（默认关闭）
   --strict / --strict-egress   严格模式（vendored 升 warn 退 2；declared-mention 退 1）
   --l2-hosts PATH              合并外挂联盟主机表（只增不减；坏文件退 3）
@@ -82,7 +92,9 @@ dsh-skill-link-sentinel [root]
 | **0** | 无需要报告的项（UTM 噪音不计）；开了 `--audit-egress` 时外发已全部声明 |
 | **1** | 有发现但未触及 `--fail-on` 闸门：弱归因、未引用文档里的链接、离线未解析短链、普通 `code_block_exec`，或 `undeclared-egress` |
 | **2** | 至少一条链接发现达到 `--fail-on` 闸门（默认 `warn`；`--fail-on low` 时 `note` 也退 2） |
-| **3** | 审计未完成（不是通过）：文件不可读/超 2MB、命中 2 万文件上限、坏配置表、在线短链未解析/耗尽预算，或 `unknown-incomplete` |
+| **3** | 审计未完成（不是通过）：文件不可读/超 2MB、命中 2 万文件上限、坏配置表、高优先级短链（L2）耗尽 `--max-requests` 总预算，或 `unknown-incomplete` |
+
+**exit 3 只表示"扫描器没能完成工作"**：全局预算耗尽、文件读不了、走查截断。单个短链解析失败、per-host 预算跳过、SSRF 拒绝、死 host 都是**已记录的发现**（`unresolved` finding），退 1 而不是 3——它们已经在报告里，读者能看见。区分这两者之前，任何短链数超过 `--per-host` 的仓库都会必然退 3。
 
 **`--fail-on` 只约束链接发现，不约束外发审计**：仓库可以 `summary.findings=0` 但因 `undeclared-egress` 退 1。`declared-mention` 默认退 0 并在 stderr 打印一条 GitHub Actions `::warning::`（传 `--strict-egress` 或 `--strict` 时退 1）；未被引用的 `vendored` 链接默认封顶 `note` 退 1（传 `--strict` 时升 `warn` 退 2）。
 
@@ -103,7 +115,7 @@ dsh-skill-link-sentinel [root]
 
 ## 已知边界
 
-- 默认完全离线，遍历默认跳过 `.git`/`node_modules`/`__pycache__`/`.venv` 并拒绝越界符号链接；仅 `--resolve-shortlinks` 联网，逐跳校验全部 DNS 记录并做 IP 直连绑定防 SSRF/DNS 重绑定（逐跳扣减请求预算）。
+- 默认完全离线，遍历默认跳过 `.git`/`node_modules`/`__pycache__`/`.venv` 并拒绝越界符号链接；仅 `--resolve-shortlinks` 联网，逐跳校验全部 DNS 记录并做 IP 直连绑定防 SSRF/DNS 重绑定（逐跳扣减请求预算）。每个候选只解析一次 DNS：precheck 的 `(allowed, reason, pinned_ip)` 直接传给解析器，不再二次解析。
 - 外发审计仅扫字面量 sink（清单由 `scanner/egress_probe.py` 派生到 `SKILL.md` 并由单测双向校验），不做类型推断；对 `client = requests.Session()` 这类已调用别名降级为 `unknown-incomplete` 退 3，不覆盖 `getattr`/`exec`/动态拼接域名/原生二进制。
 - `data/exemptions.json` 内置 W3C/schema/MDN 与 RFC 2606 占位域，命中项记录在 `excluded_exempt` 与报告同目录 `<report>.exemptions.json`（由 `exemptions_sha` 绑定）。
 - 148 仓普查复核、I1 声明 lint、性能实测与仓主通知台账见 [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md)、[docs/declaration-lint.md](docs/declaration-lint.md) 与 [docs/notifications.md](docs/notifications.md)。
@@ -119,7 +131,7 @@ dsh-skill-link-sentinel [root]
 仓库级普查/回放脚本位于 `scripts/`，属性测试与报告校验器位于 `property_tests/`，不随插件安装包分发。
 
 ```bash
-python tests.py                   # 145 项单元与集成测试（仅标准库）
+python tests.py                   # 165 项单元与集成测试（仅标准库）
 python property_tests/main.py     # 21 项属性与穷举测试（需 pip install hypothesis）
 python probe_exit.py              # 13 场景退出码与 verdict 探针
 ```

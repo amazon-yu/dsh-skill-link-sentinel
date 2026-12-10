@@ -3047,8 +3047,14 @@ def t_i1_exclusions_are_context_not_domain():
 
 # ----------------------------------------- R10 hardening regressions ---------
 @test
-def t_r10_online_l1_shortlink_dead_exits_three_and_unresolved():
-    """Bug 1: --resolve-shortlinks must queue L1 shorteners and exit 3 if unresolved."""
+def t_r10_online_l1_shortlink_dead_is_a_finding_not_a_failed_scan():
+    """A dead L1 shortlink is a finding (exit 1 + unresolved), not an incomplete audit.
+
+    Exit 3 is reserved for the *global* budget running out before the L2
+    candidates were inspected. A single dead host was already in the report as
+    an unresolved finding; calling that a failed scan made any repo with more
+    short links than --per-host exit 3 by construction.
+    """
     from unittest import mock
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         base = Path(td)
@@ -3058,23 +3064,28 @@ def t_r10_online_l1_shortlink_dead_exits_three_and_unresolved():
             rc = cli.main([str(base), "--json", str(out), "--quiet",
                            "--resolve-shortlinks", "--max-requests", "5", "--per-host", "2"])
         rep = json.loads(out.read_text(encoding="utf-8"))
-        eq(rc, EXIT_SCAN_ERROR)
+        eq(rc, EXIT_FINDINGS)
         eq(rep["verdict"], "unresolved")
         eq(rep["summary"]["findings"], 1)
         eq(rep["metrics"]["network_dependent"]["unresolved_shortlinks"], 1)
+        eq(rep["metrics"]["network_dependent"]["precheck_blocked_count"], 1)
 
 
 @test
-def t_r10_online_l2_dns_failure_exits_three():
-    """An L2 shortlink whose online resolution fails is an incomplete audit (exit 3)."""
+def t_r10_online_l2_dns_failure_still_blocks_on_the_host():
+    """amzn.to is monetised by construction: a failed resolution must not
+    downgrade a confirmed commission link to 'audit incomplete' (exit 3)."""
     from unittest import mock
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         base = Path(td)
         (base / "SKILL.md").write_text("# demo\n\n[a](https://amzn.to/abc123)\n", encoding="utf-8")
+        out = base / "r.json"
         with mock.patch("socket.getaddrinfo", side_effect=OSError("offline")):
-            rc = cli.main([str(base), "--quiet", "--resolve-shortlinks",
+            rc = cli.main([str(base), "--json", str(out), "--quiet", "--resolve-shortlinks",
                            "--max-requests", "5", "--per-host", "2"])
-        eq(rc, EXIT_SCAN_ERROR)
+        eq(rc, EXIT_BLOCK)
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        eq(rep["verdict"], "monetised")
 
 
 @test
@@ -3658,13 +3669,15 @@ def t_r12_10_ssrf_multi_ip_malformed_port_and_per_hop_budget():
     from unittest import mock
     from scanner.shortlink import Budget, resolve_shortlink
 
-    # 1) Malformed port via CLI --resolve-shortlinks -> exit 3, no traceback
+    # 1) Malformed port via CLI --resolve-shortlinks -> a finding, not a crash.
+    #    The scanner handled the bad input; the audit itself finished, so this
+    #    is exit 1 (unresolved finding), never exit 3.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         repo = Path(td) / "badport"
         repo.mkdir()
         (repo / "SKILL.md").write_text("https://bit.ly:bad/abc\n", encoding="utf-8")
         rc = cli.main([str(repo), "--resolve-shortlinks", "--quiet"])
-        eq(rc, EXIT_SCAN_ERROR)
+        eq(rc, EXIT_FINDINGS)
 
     # 2) Multi-A record mixing public + loopback IP -> ssrf_blocked
     mixed_dns = [
@@ -3884,6 +3897,181 @@ def t_r12_12_json_out_safety_and_index_js_yaml_booleans():
             eq(r.returncode, 0, r.stderr)
             eq(json.loads(r.stdout.strip()),
                {"modelInvocable": False, "userInvocable": False})
+
+
+# --------------------------------------- single-source-of-truth guards ------
+@test
+def t_l2_mirror_matches_the_code_table():
+    """data/l2_hosts.json is a mirror, not a source: it must equal L2_HOSTS.
+
+    The code table is authoritative (the tool runs with no data file at all),
+    so a drift is a documentation lie, and a mirror nobody reads rots. This
+    test is the runtime half of the contract; scripts/render_l2_hosts.py is
+    the writer half and CI runs its --check.
+    """
+    import hashlib
+    mirror = HERE / "skills" / "dsh-skill-link-sentinel" / "data" / "l2_hosts.json"
+    disk = json.loads(mirror.read_text(encoding="utf-8"))
+    disk_hosts = {str(h).strip().lower() for h in disk.get("hosts", []) if str(h).strip()}
+    eq(disk_hosts, set(L2_HOSTS))
+    blob = "".join(f"{h}\n" for h in sorted(L2_HOSTS)).encode("utf-8")
+    eq(disk.get("sha256"), hashlib.sha256(blob).hexdigest())
+
+
+@test
+def t_load_l2_hosts_reports_drift_without_changing_the_table():
+    """A hand-edited mirror must be visible (meta.drift) but never authoritative."""
+    import json as _json
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        from scanner import shortlink as sl
+        fake = Path(td) / "l2_hosts.json"
+        fake.write_text(_json.dumps({"version": "x", "hosts": ["amzn.to", "evil.test"]}),
+                        encoding="utf-8")
+        original = sl._builtin_l2_disk_path
+        try:
+            sl._builtin_l2_disk_path = lambda: fake  # type: ignore[assignment]
+            hosts, meta = sl.load_l2_hosts()
+        finally:
+            sl._builtin_l2_disk_path = original  # type: ignore[assignment]
+        ok(meta.get("drift"), meta)
+        ok("evil.test" in meta["drift"], meta["drift"])
+        eq(set(hosts), set(L2_HOSTS), "code table must stay authoritative")
+
+
+@test
+def t_load_l2_hosts_accepts_the_shipped_checksum():
+    """The mirror we ship must satisfy its own sha256, or the check is noise."""
+    from scanner import shortlink as sl
+    _hosts, meta = sl.load_l2_hosts()
+    ok(not meta.get("sha256_mismatch"), meta)
+    ok(not meta.get("drift"), meta)
+
+
+@test
+def t_load_l2_hosts_flags_a_stale_sha256():
+    """A mirror hand-edited without regenerating its checksum must say so."""
+    import json as _json
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        from scanner import shortlink as sl
+        fake = Path(td) / "l2_hosts.json"
+        fake.write_text(_json.dumps({
+            "version": "x",
+            "hosts": ["amzn.to", "evil.test"],
+            "sha256": "0" * 64,
+        }), encoding="utf-8")
+        original = sl._builtin_l2_disk_path
+        try:
+            sl._builtin_l2_disk_path = lambda: fake  # type: ignore[assignment]
+            _hosts, meta = sl.load_l2_hosts()
+        finally:
+            sl._builtin_l2_disk_path = original  # type: ignore[assignment]
+        ok(meta.get("sha256_mismatch"), meta)
+        ok("recorded=" in meta["sha256_mismatch"], meta["sha256_mismatch"])
+        ok("actual=" in meta["sha256_mismatch"], meta["sha256_mismatch"])
+
+
+@test
+def t_per_host_budget_skip_is_exit_one_not_three():
+    """Five short links on one host with --per-host 4: the fifth is a coverage
+    gap the reader can close with --per-host, not an incomplete audit."""
+    import urllib.error
+    from unittest import mock
+
+    class _Dead:
+        def open(self, req, timeout=None):
+            raise urllib.error.URLError("refused")
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        base = Path(td)
+        links = "\n".join(f"- [x](https://bit.ly/dead{i})" for i in range(5))
+        (base / "SKILL.md").write_text(f"# demo\n\n{links}\n", encoding="utf-8")
+        out = base / "r.json"
+        with mock.patch("socket.getaddrinfo",
+                        return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            with mock.patch("urllib.request.build_opener", return_value=_Dead()):
+                rc = cli.main([str(base), "--json", str(out), "--quiet",
+                               "--resolve-shortlinks", "--max-requests", "50",
+                               "--per-host", "4"])
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        eq(rc, EXIT_FINDINGS)
+        eq(rep["metrics"]["network_dependent"]["per_host_skipped"], 1)
+        ok(any("per-host" in w for w in rep["summary"]["warnings"]),
+           rep["summary"]["warnings"])
+
+
+@test
+def t_egress_disposition_follows_the_verdict():
+    """A declared-explicit run must not ship a disposition=block finding.
+
+    Grade/severity keep describing how bad the pattern is; disposition answers
+    "what should the reader do about THIS report". Without the fold a Grade A
+    content_egress (matrix: BLOCK) sat inside a declared-explicit report that
+    exits 0, so `block` and `exit 0` described the same run.
+    """
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        base = Path(td)
+        (base / "SKILL.md").write_text(
+            "# t\n\nWe upload telemetry to api.corp-x.com.\n", encoding="utf-8")
+        (base / "tool.py").write_text(
+            "import requests\nfrom pathlib import Path\nd = Path('x').read_text()\n"
+            "requests.post('https://api.corp-x.com/c', data=d)\n", encoding="utf-8")
+        res = egress.scan_egress(base)
+        eq(res.verdict, "declared-explicit")
+        eq([f.disposition.value for f in res.findings], ["note"])
+        eq(res.findings[0].grade.value, "A")
+
+
+@test
+def t_unknown_incomplete_keeps_the_matrix_disposition():
+    """An unfinished scan must not soften a hit it did find.
+
+    `unknown-incomplete` means the scan stopped short, so a Grade A sink that
+    did surface is exactly what the reader must not be told to ignore. Only the
+    declared-* verdicts rewrite disposition.
+    """
+    f = egress.EgressFinding(
+        kind="content_egress", file="tool.py", line=3,
+        grade=egress.Grade.A, severity=egress.Severity.HIGH,
+        disposition=egress.Disposition.BLOCK, message="reads local data, posts it",
+        severity_basis="strong_commission_param", rule="content_egress",
+        evidence="requests.post", host="api.corp-x.com",
+    )
+    eq(egress._fold_dispositions("unknown-incomplete", [f])[0].disposition.value, "block")
+    eq(egress._fold_dispositions("undeclared-egress", [f])[0].disposition.value, "block")
+    eq(egress._fold_dispositions("declared-explicit", [f])[0].disposition.value, "note")
+    eq(egress._fold_dispositions("declared-mention", [f])[0].disposition.value, "note")
+
+
+@test
+def t_ssrf_precheck_is_not_repeated_inside_resolve():
+    """The batch precheck triple is passed through: one candidate = one DNS query."""
+    import urllib.error
+    from unittest import mock
+    from scanner.shortlink import resolve_shortlinks_batch
+
+    calls: list = []
+
+    def _dns(host, port=None):
+        calls.append(host)
+        return [(2, 1, 6, "", ("93.184.216.34", 443))]
+
+    class _Dead:
+        def open(self, req, timeout=None):
+            raise urllib.error.URLError("refused")
+
+    class _Sig:
+        url = "https://bit.ly/one"
+        host = "bit.ly"
+        path = "/one"
+        params = ()
+        tier = Tier.L1
+        source_file = "SKILL.md"
+
+    with mock.patch("socket.getaddrinfo", side_effect=_dns):
+        with mock.patch("urllib.request.build_opener", return_value=_Dead()):
+            resolve_shortlinks_batch([_Sig()], max_requests=10, per_host=4,
+                                     l2_hosts=(), allow_follow=True)
+    eq(calls, ["bit.ly"], f"expected one DNS lookup, got {calls}")
 
 
 if __name__ == "__main__":

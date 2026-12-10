@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -151,6 +151,31 @@ _GRADE_TABLE: Dict[str, Tuple[Grade, Severity, str]] = {
     EgressKind.REMOTE_OVER_LOCAL: (Grade.C, Severity.LOW, "remote_path_chosen_next_to_local_capability"),
 }
 _TREE_ONLY_OVERRIDE = (Grade.B, Severity.MEDIUM, "tree_walk_feeds_network_sink")
+
+# `disposition` must answer "what should the reader do about THIS report", not
+# "how bad would this be if it were undisclosed". For a declared run the answer
+# is note — the host is named and the reader has what they need. Only an
+# undeclared host keeps the grade x severity matrix value. Without this fold a
+# Grade A content_egress (matrix: BLOCK) sat inside a declared-explicit report
+# that exits 0, so `disposition=block` and `exit 0` described the same run.
+_EFFECTIVE_DISPOSITION: Dict[str, Optional[Disposition]] = {
+    "no-egress": Disposition.SUPPRESS,
+    "declared-explicit": Disposition.NOTE,
+    "declared-mention": Disposition.NOTE,
+    # `unknown-incomplete` keeps the matrix value on purpose: the scan did not
+    # finish, so a Grade A hit that did surface is exactly what the reader must
+    # not be told to ignore.
+    "unknown-incomplete": None,
+    "undeclared-egress": None,   # keep the matrix value
+}
+
+
+def _fold_dispositions(verdict: str, findings: List["EgressFinding"]) -> List["EgressFinding"]:
+    """Apply the verdict's reader-facing disposition; grade and severity stay put."""
+    effective = _EFFECTIVE_DISPOSITION.get(verdict)
+    if effective is None:
+        return findings
+    return [replace(f, disposition=effective) for f in findings]
 
 
 def _grade_for(kind: str, *, tree_only: bool = False) -> Tuple[Grade, Severity, str]:
@@ -319,6 +344,10 @@ def scan_egress(root: Path, *, skip_self: bool = False,
         verdict = "declared-explicit" if disclosed_use else "declared-mention"
     else:
         verdict = "undeclared-egress"
+
+    # Fold the verdict back into every finding's disposition. Grade/severity
+    # keep saying how bad the pattern is; disposition says what to do now.
+    findings = _fold_dispositions(verdict, findings)
 
     return EgressResult(verdict=verdict, findings=findings, metrics=det)
 

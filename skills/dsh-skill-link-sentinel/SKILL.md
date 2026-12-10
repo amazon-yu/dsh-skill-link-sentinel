@@ -86,7 +86,7 @@ Useful flags:
 | `0` | Nothing monetised (UTM noise does not count) | Proceed |
 | `1` | Something unresolved or merely contextual: a shortlink whose destination was never inspected, weak attribution, or a monetised link in unreferenced filler | Mention it; rerun with `--resolve-shortlinks` before calling the repo clean |
 | `2` | At least one authored link pays somebody | Do not install blind |
-| `3` | Scan error (unreadable tree, bad JSON, network on a resolve run) | Fix the input |
+| `3` | Scan error: the scanner could not finish (unreadable tree, bad JSON, global `--max-requests` budget exhausted before L2 shortlinks were inspected) | Fix the input or raise the budget |
 
 `--fail-on` moves the gate: `low` trips on anything, `warn` is the default,
 `block` ignores everything except real commission.
@@ -269,7 +269,13 @@ Four fields decide the verdict:
   parameter class that only exists to monetise, `L3` redirect/shortlink candidate requiring inspection.
 - **`evidence.severity_basis`** — why this grade. `strong_commission_param`,
   `affiliate_shortlink_host`, `nested_affiliate_url`, `code_block_monetised_exec`, or `context_param_upgraded`.
-- **`disposition`** — `block` / `warn` / `note` / `suppress`.
+- **`disposition`** — `block` / `warn` / `note` / `suppress`. Link findings:
+  what to do about this report. Egress findings: the same, folded from the
+  verdict — a `declared-*` run reports its findings as `note` (the host is
+  named, there is nothing to act on); `undeclared-egress` and
+  `unknown-incomplete` keep the matrix value, so `block` never appears next
+  to `exit 0` and an unfinished scan never softens a hit it did find. `grade`
+  and `severity` still say how bad the pattern itself is.
 
 Grades: **A** verified monetisation, **B** strong indicator needing a second
 look, **C** contextual, reported but not actionable.

@@ -11,6 +11,7 @@ matrix and downgrade a real finding (the "exit-code bypass" failure mode).
 """
 from __future__ import annotations
 
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -84,11 +85,69 @@ _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 SAFE_PORTS = frozenset({80, 443, 8080, 8443})
 
 
+def _l2_sha256(hosts) -> str:
+    """sha256 of a host list, per ``sha256_scope``: sorted lowercase, one per line, trailing newline."""
+    canon = "\n".join(
+        sorted({h.strip().lower() for h in hosts if isinstance(h, str) and h.strip()})
+    ) + "\n"
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def _builtin_l2_disk_path() -> Path:
+    return Path(__file__).resolve().parent.parent / "data" / "l2_hosts.json"
+
+
 def load_l2_hosts(path: Optional[Path] = None) -> Tuple[frozenset, Dict[str, str]]:
-    """Load an external L2 host list: {"version":..., "source":..., "hosts":[...]}."""
+    """Load the L2 host table.
+
+    ``L2_HOSTS`` (code) is authoritative, not ``data/l2_hosts.json``. The tool
+    must run with no data file at all — a skill directory can be copied without
+    ``data/`` — so the built-in frozenset can never depend on disk IO.
+
+    The JSON file is a *mirror*, and a mirror that is never read rots. When it
+    is present it is parsed and compared with the code table; a mismatch is
+    reported as ``meta["drift"]`` (stderr warning, never an exit-code change,
+    because the built-in table is still complete). Its ``sha256`` field is
+    verified against the host list it ships with, so a hand-edited mirror that
+    skipped ``render_l2_hosts.py`` reports ``meta["sha256_mismatch"]`` rather
+    than quietly disagreeing with its own checksum. Regenerate the mirror with
+    ``scripts/render_l2_hosts.py`` after editing the code table.
+
+    ``--l2-hosts`` keeps its own contract: merge-only over the built-in table,
+    and an unreadable/malformed file is a hard error (exit 3).
+    """
     hosts = set(L2_HOSTS)
     meta: Dict[str, str] = {"version": "builtin", "source": "builtin"}
     if path is None:
+        disk = _builtin_l2_disk_path()
+        if disk.is_file():
+            try:
+                data = json.loads(disk.read_text(encoding="utf-8"))
+                disk_hosts = {
+                    h.strip().lower() for h in data.get("hosts", [])
+                    if isinstance(h, str) and h.strip()
+                }
+                meta["version"] = str(data.get("version", "unknown"))
+                meta["source"] = str(data.get("source", "builtin"))
+                if disk_hosts != set(L2_HOSTS):
+                    meta["drift"] = (
+                        f"{disk.name} has drifted from the built-in table "
+                        f"(disk-only={sorted(disk_hosts - set(L2_HOSTS))}, "
+                        f"code-only={sorted(set(L2_HOSTS) - disk_hosts)}); the built-in "
+                        f"table wins — regenerate with scripts/render_l2_hosts.py"
+                    )
+                expected_sha = str(data.get("sha256", "")).strip().lower()
+                if expected_sha:
+                    actual_sha = _l2_sha256(disk_hosts)
+                    if actual_sha != expected_sha:
+                        meta["sha256_mismatch"] = (
+                            f"{disk.name} sha256 does not match its own hosts list "
+                            f"(recorded={expected_sha[:12]}…, actual={actual_sha[:12]}…); "
+                            f"the mirror was hand-edited — regenerate with "
+                            f"scripts/render_l2_hosts.py"
+                        )
+            except (OSError, ValueError):
+                meta["drift"] = f"{disk.name} is unreadable; the built-in table is used"
         return frozenset(hosts), meta
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -117,6 +176,14 @@ def load_l2_hosts(path: Optional[Path] = None) -> Tuple[frozenset, Dict[str, str
             if isinstance(h, str) and h.strip() and h.strip().lower() not in L2_HOSTS
         )),
     }
+    expected_sha = meta["sha256"].strip().lower()
+    if expected_sha:
+        actual_sha = _l2_sha256(raw_hosts)
+        if actual_sha != expected_sha:
+            meta["sha256_mismatch"] = (
+                f"{path} sha256 does not match its own hosts list "
+                f"(recorded={expected_sha[:12]}…, actual={actual_sha[:12]}…)"
+            )
     return frozenset(hosts), meta
 
 
@@ -355,6 +422,17 @@ def ssrf_precheck(url: str) -> Tuple[bool, str]:
     return ok, reason
 
 
+def ssrf_precheck_pinned(url: str) -> Tuple[bool, str, Optional[str]]:
+    """Same check, but also returns the IP the connection must be pinned to.
+
+    The batch driver calls this once per candidate and hands the triple to
+    ``resolve_shortlink`` so the URL is not resolved twice: the first DNS query
+    decides safety, and the same pinned IP is what the socket actually
+    connects to (no window for a second answer to differ).
+    """
+    return _ssrf_check_and_pin(url)
+
+
 def unwrap_nested(url: str) -> List[str]:
     """`?u=`/`?url=`/`?to=`/`?target=` exactly ONE level, never recursive."""
     try:
@@ -438,12 +516,21 @@ def resolve_shortlink(
     allow_follow: bool = False,
     l2_hosts: Sequence[str] = (),
     timeout: float = 5.0,
+    precheck: Optional[Tuple[bool, str, Optional[str]]] = None,
 ) -> Tuple[object, Budget]:
-    """Bounded hop-by-hop resolution with per-hop SSRF IP-pinning and per-hop budget accounting."""
+    """Bounded hop-by-hop resolution with per-hop SSRF IP-pinning and per-hop budget accounting.
+
+    ``precheck`` lets the caller reuse an already-computed
+    ``(allowed, reason, pinned_ip)`` triple instead of resolving the hostname a
+    second time. Redirect hops always re-check themselves.
+    """
     from .models import ResolveResult
 
     host, _path, _query = split_url(url)
-    allowed, reason, pinned_ip = _ssrf_check_and_pin(url)
+    if precheck is None:
+        allowed, reason, pinned_ip = _ssrf_check_and_pin(url)
+    else:
+        allowed, reason, pinned_ip = precheck
     if not allowed:
         return _precheck_result(url, reason), budget
 
@@ -560,8 +647,9 @@ def resolve_shortlinks_batch(
                 net.budget_exhausted_low_priority += 1
             resolved_map[id(sig)] = ResolveResult(original_url=sig.url, status="budget_exhausted")
             continue
-        ok, reason = ssrf_precheck(sig.url)
-        if not ok:
+        pre = ssrf_precheck_pinned(sig.url)
+        if not pre[0]:
+            reason = pre[1]
             is_ssrf = reason == "blocked_private_address"
             if is_ssrf:
                 net.ssrf_blocked_count += 1
@@ -571,10 +659,16 @@ def resolve_shortlinks_batch(
             continue
         net.shortlink_attempted += 1
         res, budget = resolve_fn(
-            sig.url, budget=budget, used=used, allow_follow=allow_follow, l2_hosts=l2_hosts
+            sig.url, budget=budget, used=used, allow_follow=allow_follow,
+            l2_hosts=l2_hosts, precheck=pre,
         )
         if res.status == "resolved":
             net.shortlink_resolved += 1
+        elif res.status == "budget_skipped":
+            # Per-host budget ran out, not the global one. Counted separately:
+            # it is a coverage gap the caller can close with --per-host, not an
+            # incomplete audit (which is what budget_exhausted_* means).
+            net.per_host_skipped += 1
         else:
             net.shortlink_unresolved_count += 1
         net.chain_capped += int(res.hops > 1)

@@ -27,14 +27,24 @@ Requires Python 3.10+, stdlib only.
 
 **Mount in any Agent**: copy `skills/dsh-skill-link-sentinel/` into any `SKILL.md`-compatible agent's skills directory (e.g., `~/.claude/skills/`, `.agents/skills/`, or DSH `skills/`). The scanner has zero framework lock-in (root `index.js` is only for DSH auto-registration).
 
+**Not published to PyPI or the npm registry** — `pip install dsh-skill-link-sentinel` and `npm install dsh-skill-link-sentinel` both 404. Only these three install paths exist:
+
 ```bash
-# Run from clone
+# 1) Clone and run (no install)
+git clone https://github.com/amazon-yu/dsh-skill-link-sentinel
+cd dsh-skill-link-sentinel
 python skills/dsh-skill-link-sentinel/scripts/run.py /path/to/skill --audit-egress --format text
 
-# Or install console script
+# 2) Install the console script from the clone
 python -m pip install .
 dsh-skill-link-sentinel /path/to/skill --audit-egress --json report.json
+
+# 3) Reference git or the release wheel directly (after a tag is published)
+python -m pip install "dsh-skill-link-sentinel @ git+https://github.com/amazon-yu/dsh-skill-link-sentinel@v1.1.2"
+python -m pip install https://github.com/amazon-yu/dsh-skill-link-sentinel/releases/download/v1.1.2/dsh_skill_link_sentinel-1.1.2-py3-none-any.whl
 ```
+
+DSH side: `npm install github:amazon-yu/dsh-skill-link-sentinel#v1.1.2` (no npm registry package).
 
 GitHub Actions (`action.yml` at repo root):
 
@@ -82,7 +92,9 @@ dsh-skill-link-sentinel [root]
 | **0** | No actionable link findings (UTM ignored); all egress disclosed when `--audit-egress` is set |
 | **1** | Findings below `--fail-on` gate: weak attribution, vendored links, offline unresolved shortlinks, plain `code_block_exec`, or `undeclared-egress` |
 | **2** | At least one link finding reached `--fail-on` (default `warn`; `--fail-on low` trips on `note`) |
-| **3** | Audit incomplete (not a pass): unreadable/oversize file, 20k-file walk cap, broken config JSON, unresolved/budget-exhausted online shortlink, or `unknown-incomplete` |
+| **3** | Audit incomplete (not a pass): unreadable/oversize file, 20k-file walk cap, broken config JSON, the *global* `--max-requests` budget running out before L2 shortlinks were inspected, or `unknown-incomplete` |
+
+**Exit 3 means "the scanner could not finish"**: global budget exhausted, unreadable file, walk cap. A single shortlink that failed to resolve, a per-host budget skip, an SSRF refusal, or a dead host is a *recorded finding* (`unresolved`) and exits `1`, not `3` — it is already in the report and the reader can see it. Conflating the two made any repo with more shortlinks than `--per-host` exit `3` by construction.
 
 **`--fail-on` applies to link findings only**: a repo can report `summary.findings=0` and exit `1` for `undeclared-egress`. `declared-mention` exits `0` with one `::warning::` on stderr by default (or exits `1` under `--strict-egress` / `--strict`); unreferenced `vendored` links cap at `note` (exit `1`) by default and rise to `warn` (exit `2`) under `--strict`.
 

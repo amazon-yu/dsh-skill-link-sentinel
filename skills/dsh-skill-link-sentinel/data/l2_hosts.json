@@ -1,6 +1,6 @@
 {
   "version": "2026.12.1",
-  "source": "curated list of affiliate-network hosts and monetised redirect endpoints. L2 semantics: the redirect itself is a monetisation hop, so a hit counts as an owned-commission link without following it. Kept in sync with the built-in table in scanner/shortlink.py; built-in stays authoritative so the tool runs with no data file at all.",
+  "source": "curated list of affiliate-network hosts and monetised redirect endpoints. L2 semantics: the redirect itself is a monetisation hop, so a hit counts as an owned-commission link without following it. GENERATED from scanner/shortlink.py L2_HOSTS by scripts/render_l2_hosts.py — the code table is authoritative and the tool runs with no data file at all; this mirror exists for readers. Do not hand-edit.",
   "sha256": "cd1bf89a762359c4d4f38eb5ce2981f0c91c48291d4e7756977c54eea344f15c",
   "sha256_scope": "sorted lowercase hosts, one per line, trailing newline",
   "hosts": [

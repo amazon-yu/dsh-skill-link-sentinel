@@ -43,6 +43,9 @@ jobs:
       - name: Notification ledger sync
         run: python scripts/render_notifications.py --check
 
+      - name: L2 hosts mirror sync
+        run: python scripts/render_l2_hosts.py --check
+
       - name: Smoke scan (self, --summary)
         run: python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --summary
 

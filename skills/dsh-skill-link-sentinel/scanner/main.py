@@ -235,6 +235,12 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
     l2_hosts, l2_meta = load_l2_hosts(l2_path)
     if l2_meta.get("error"):
         return [], _early_exit_metrics(allow_follow=eff_follow, warnings=[l2_meta["error"]])
+    if l2_meta.get("drift"):
+        # The built-in table is authoritative, so drift never changes the
+        # verdict or the exit code — but a mirror nobody reads rots, so say so.
+        print(f"::warning::l2 hosts: {l2_meta['drift']}", file=sys.stderr)
+    if l2_meta.get("sha256_mismatch"):
+        print(f"::warning::l2 hosts: {l2_meta['sha256_mismatch']}", file=sys.stderr)
     exempt_entries, exempt_meta = load_exemptions(exempt_path)
     if exempt_meta.get("error"):
         return [], _early_exit_metrics(allow_follow=eff_follow, warnings=[exempt_meta["error"]])
@@ -419,15 +425,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     or bool(metrics.warnings)
                     or (egress is not None and egress.metrics.scan_errors > 0)),
         egress=egress,
+        # Exit 3 means "the audit could not finish": the *global* request
+        # budget ran out before the high-priority (L2) candidates were
+        # inspected. A single link that failed to resolve, a per-host budget
+        # skip, an SSRF refusal, or a dead host is a *finding* — it is already
+        # in the report, forces exit 1 through the unresolved finding, and
+        # must not be reported as a failed scan. Conflating the two made any
+        # repo with more short links than --per-host exit 3 by construction.
         online_unresolved=(
             args.allow_follow
-            and (
-                metrics.network.unresolved_shortlinks > 0
-                or metrics.network.budget_exhausted_high_priority > 0
-                or metrics.network.shortlink_unresolved_count > 0
-                or metrics.network.precheck_blocked_count > 0
-                or metrics.network.ssrf_blocked_count > 0
-            )
+            and metrics.network.budget_exhausted_high_priority > 0
         ),
         strict_egress=bool(getattr(args, "strict", False) or getattr(args, "strict_egress", False)),
     )

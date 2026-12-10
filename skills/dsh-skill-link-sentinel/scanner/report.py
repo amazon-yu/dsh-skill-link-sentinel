@@ -159,6 +159,11 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
             f"{net.budget_exhausted_high_priority} high-priority short link(s) were not resolved "
             f"because the request budget ran out; raise --max-requests to classify them"
         )
+    if net.per_host_skipped > 0:
+        warnings.append(
+            f"{net.per_host_skipped} short link(s) were skipped because a single host hit the "
+            f"per-host budget; raise --per-host to inspect them"
+        )
     if det.provenance_cycles > 0:
         warnings.append(f"{det.provenance_cycles} reference cycle(s) detected; lowest provenance in each cycle wins")
     if getattr(det, "provenance_truncated", 0) > 0:
@@ -238,6 +243,7 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
                 "shortlink_unresolved_count": net.shortlink_unresolved_count,
                 "budget_exhausted_high_priority": net.budget_exhausted_high_priority,
                 "budget_exhausted_low_priority": net.budget_exhausted_low_priority,
+                "per_host_skipped": getattr(net, "per_host_skipped", 0),
                 "ssrf_blocked_count": net.ssrf_blocked_count,
                 "precheck_blocked_count": getattr(net, "precheck_blocked_count", 0),
                 "unwrap_hit_count": net.unwrap_hit_count,

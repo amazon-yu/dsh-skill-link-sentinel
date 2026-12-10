@@ -177,6 +177,10 @@ class NetworkMetrics:
     shortlink_unresolved_count: int = 0
     budget_exhausted_high_priority: int = 0
     budget_exhausted_low_priority: int = 0
+    # Per-host budget ran out for a candidate that the global budget could
+    # still afford. This is a coverage gap (raise --per-host), not an
+    # incomplete audit, so it must not promote the run to exit 3.
+    per_host_skipped: int = 0
     ssrf_blocked_count: int = 0
     precheck_blocked_count: int = 0
     unwrap_hit_count: int = 0
