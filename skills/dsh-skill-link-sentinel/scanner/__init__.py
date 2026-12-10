@@ -20,7 +20,7 @@ from .models import (  # noqa: F401
     Tier,
 )
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 __all__ = [
     "__version__",
     "Disposition",
