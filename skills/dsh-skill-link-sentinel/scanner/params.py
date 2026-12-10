@@ -25,7 +25,7 @@ _ATTRIBUTION_EXACT = frozenset(
     {
         "gclid", "gclsrc", "dclid", "fbclid", "msclkid", "ttclid",
         "twclid", "yclid", "wbraid", "gbraid", "igshid", "li_fat_id",
-        "epik", "s_kwcid", "ef_id",
+        "epik", "s_kwcid", "ef_id", "mc_cid", "mc_eid",
     }
 )
 
@@ -37,8 +37,8 @@ _COMMISSION_EXACT = frozenset(
         "partner_id", "partnerid",
         "referral", "referral_code", "referral_id",
         "invite", "invite_code", "invite_code_id",
-        "ref_id", "subid", "sub_id", "clickref", "irclickid", "zanpid",
-        "tag", "ascsubtag", "linkcode", "camp", "campid", "mkcid",
+        "ref_id", "irclickid", "zanpid",
+        "ascsubtag", "linkcode", "mkcid",
     }
 )
 _COMMISSION_PREFIX = (
@@ -47,14 +47,38 @@ _COMMISSION_PREFIX = (
 )
 
 # --- layer 3: context -------------------------------------------------------
+# `tag`, `camp`, `campid`, `subid`, `sub_id`, `clickref` are generic labels on
+# ordinary sites (`?tag=python`, `?camp=summer`, `?subid=123`) and only promote
+# to layer 2 COMMISSION when paired with Amazon/affiliate hosts or Associate
+# tag morphology (e.g. `foo-20`), or to Grade B via co-presence/value rules.
 _CONTEXT_EXACT = frozenset(
     {
         "ref", "referrer", "source", "src", "via", "from", "partner",
         "spm", "clickid", "click_id", "cid", "pid", "sid", "uid",
         "share", "sharefrom", "share_from", "channel", "medium",
+        "tag", "camp", "campid", "subid", "sub_id", "clickref",
     }
 )
 _CONTEXT_PREFIX = ("spm", "share")
+
+_AMAZON_HOST_RE = re.compile(
+    r"(?i)^(?:[\w-]+\.)*(?:amazon\.[a-z.]{2,6}|amzn\.(?:to|eu|asia|com)|a\.co)$"
+)
+_ASSOC_TAG_VALUE_RE = re.compile(
+    r"(?i)^(?=[a-z0-9_-]*[a-z])[a-z0-9][a-z0-9_-]{1,28}-2[0-9]$"
+)
+_AFFILIATE_CONTEXT_HOST_SUFFIXES = (
+    "awin1.com", "zenaps.com", "linksynergy.com", "shareasale.com",
+    "impact.com", "prf.hn", "tradedoubler.com", "admitad.com",
+    "rstyle.me", "rewardstyle.com", "ltk.link", "liketk.it",
+    "shopmy.us", "shop-links.co", "howl.me", "viglink.com",
+    "redirectingat.com", "skimresources.com", "sjv.io", "pxf.io",
+    "tidd.ly", "tiddly.me", "ali.pub", "taobao.com", "aliexpress.com",
+    "jd.com", "pinduoduo.com", "suning.com", "anrdoezrs.net",
+    "dpbolvw.net", "jdoqocy.com", "kqzyfj.com", "tkqlhce.com",
+    "go2cloud.org", "offerlink.net", "glnk.io",
+)
+_CONTEXT_NET_PARAMS = frozenset({"subid", "sub_id", "clickref", "camp", "campid"})
 
 _NUMERIC_ID = re.compile(r"^\d{5,12}$")
 
@@ -102,7 +126,32 @@ def _value_hits_affiliate(value: str) -> bool:
     return any(p.search(value) for p in _AFFILIATE_VALUE_PATTERNS)
 
 
-def classify_one(name: str, value: str) -> Optional[Param]:
+def _is_affiliate_context_host(host: str) -> bool:
+    h = (host or "").strip().lower().split(":", 1)[0].rstrip(".")
+    if not h:
+        return False
+    if _AMAZON_HOST_RE.match(h):
+        return True
+    if any(h == suf or h.endswith("." + suf) for suf in _AFFILIATE_CONTEXT_HOST_SUFFIXES):
+        return True
+    labels = h.split(".")[:-1]
+    tokens = {tok for lbl in labels for tok in lbl.replace("_", "-").split("-") if tok}
+    return bool(tokens & {"aff", "affiliate"}) or (
+        "partner" in tokens and bool(tokens & {"track", "tracking", "click", "ref", "go", "link"})
+    )
+
+
+def _promotes_contextual_commission(key: str, value: str, host: str) -> bool:
+    h = (host or "").strip().lower().split(":", 1)[0].rstrip(".")
+    v = (value or "").strip()
+    if key == "tag":
+        return bool(_AMAZON_HOST_RE.match(h)) or bool(_ASSOC_TAG_VALUE_RE.match(v))
+    if key in _CONTEXT_NET_PARAMS:
+        return _is_affiliate_context_host(h)
+    return False
+
+
+def classify_one(name: str, value: str, *, host: str = "") -> Optional[Param]:
     """Classify a single (name, value) pair. Returns None for unrelated params."""
     k = name.strip().lower()
     if not k:
@@ -118,7 +167,7 @@ def classify_one(name: str, value: str) -> Optional[Param]:
                          strength=EvidenceStrength.EXACT, matched_rule=p + "*", layer=1)
 
     # layer 2
-    if k in _COMMISSION_EXACT:
+    if k in _COMMISSION_EXACT or _promotes_contextual_commission(k, value, host):
         return Param(name=name, value=value, param_class=ParamClass.COMMISSION,
                      strength=EvidenceStrength.EXACT, matched_rule=k, layer=2)
     for p in _COMMISSION_PREFIX:
@@ -144,10 +193,10 @@ def classify_one(name: str, value: str) -> Optional[Param]:
     return None
 
 
-def classify_pairs(pairs: Iterable[Tuple[str, str]]) -> Tuple[Param, ...]:
+def classify_pairs(pairs: Iterable[Tuple[str, str]], *, host: str = "") -> Tuple[Param, ...]:
     out: List[Param] = []
     for name, value in pairs:
-        p = classify_one(name, value)
+        p = classify_one(name, value, host=host)
         if p is not None:
             out.append(p)
     return tuple(out)
@@ -159,7 +208,8 @@ def classify_params(url: str) -> Tuple[Param, ...]:
         parts = urlsplit(url)
     except ValueError:
         return ()
-    return classify_pairs(_split_values(parts.query))
+    host = (parts.hostname or "").lower().rstrip(".")
+    return classify_pairs(_split_values(parts.query), host=host)
 
 
 def split_url(url: str) -> Tuple[str, str, str]:

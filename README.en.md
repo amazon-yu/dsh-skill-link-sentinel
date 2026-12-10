@@ -68,6 +68,7 @@ dsh-skill-link-sentinel [root]
   --max-requests N             Total shortlink request budget (default: 60)
   --per-host N                 Per-host shortlink request budget (default: 4)
   --audit-egress               Static outbound host vs. docs disclosure audit
+  --strict / --strict-egress   Strict mode (vendored trips warn/exit 2; declared-mention exits 1)
   --l2-hosts PATH              Merge extra affiliate host JSON (bad file exits 3)
   --exempt-file PATH           Merge extra exemptions JSON (bad file exits 3)
   --self-exclude               Skip this tool's own skill directory
@@ -83,11 +84,11 @@ dsh-skill-link-sentinel [root]
 | **2** | At least one link finding reached `--fail-on` (default `warn`; `--fail-on low` trips on `note`) |
 | **3** | Audit incomplete (not a pass): unreadable/oversize file, 20k-file walk cap, broken config JSON, unresolved/budget-exhausted online shortlink, or `unknown-incomplete` |
 
-**`--fail-on` applies to link findings only**: a repo can report `summary.findings=0` and exit `1` for `undeclared-egress`. `declared-mention` exits `0` with one `::warning::` on stderr.
+**`--fail-on` applies to link findings only**: a repo can report `summary.findings=0` and exit `1` for `undeclared-egress`. `declared-mention` exits `0` with one `::warning::` on stderr by default (or exits `1` under `--strict-egress` / `--strict`); unreferenced `vendored` links cap at `note` (exit `1`) by default and rise to `warn` (exit `2`) under `--strict`.
 
 ## Grading & Counts
 
-- Link grades: strong commission params (`aff_id`, `affid`, `tag`, `partner_id`, ...) or L2 affiliate shortlinks (`amzn.to`, `rstyle.me`, ...) yield Grade A / HIGH / `block`. Context params (`ref`, `spm`, `partner`) promote to Grade B only alongside strong evidence or affiliate-shaped values. `utm_*`, `gclid`, and `fbclid` count in `metrics.deterministic.attribution_param_count` only.
+- Link grades: strong commission params (`aff_id`, `affid`, `partner_id`, ..., or `tag` on Amazon hosts / Associate `foo-20` morphology) or L2 affiliate shortlinks (`amzn.to`, `rstyle.me`, ...) yield Grade A / HIGH / `block`. Generic `?tag=python`, `?subid=123`, `?camp=` on ordinary hosts stay contextual alongside `ref`, `spm`, and `partner`, promoting to Grade B only with strong co-evidence or affiliate values. `utm_*`, `gclid`, `fbclid`, and `mc_cid` count in `metrics.deterministic.attribution_param_count` only.
 - Executable shell code fences split in two: URLs carrying an L2 host or commission param grade as `code_block_monetised_exec` (Grade B / HIGH / `warn`, blocking default gate); routine install URLs (`pip install -i`, `git clone`) grade as `code_block_exec` (Grade C / MEDIUM / `note`, exit `1` by default, exit `2` under `--fail-on low`).
 - Disposition always comes from the `Grade × Severity` matrix in `scanner/rules.py`; shortlink tiers never bypass it. Two offline runs on the same tree produce byte-identical JSON SHA-256.
 - `--audit-egress` five-state verdict (`"egress": null` when disabled):
@@ -96,13 +97,13 @@ dsh-skill-link-sentinel [root]
 | --- | --- | --- |
 | `no-egress` | No local file/dir read paired with a network sink | `0` |
 | `declared-explicit` | Every contacted host is named in prose paired with an outbound verb (same sentence/row or within 3 lines) | `0` |
-| `declared-mention` | Hosts named (directly, parent domain, or wildcard) without a paired outbound verb | `0` (stderr warning) |
-| `undeclared-egress` | At least one contacted host is absent from repo docs | `1` |
-| `unknown-incomplete` | Read error, file cap hit, hostless finding, or exercised client alias with no attributed finding | `3` |
+| `declared-mention` | Hosts named in authoritative docs (directly, parent domain, or wildcard) without a paired outbound verb | `0` (stderr warning; `1` with `--strict-egress`) |
+| `undeclared-egress` | At least one contacted host is absent from authoritative docs | `1` |
+| `unknown-incomplete` | Read error/oversize >2 MB, file cap hit, hostless finding, or any exercised client alias | `3` |
 
 ## Known Limits
 
-- Offline by default. Network calls happen only with `--resolve-shortlinks`, with per-hop SSRF checks (blocking private/loopback/`169.254.169.254` and non-80/443/8080/8443 ports).
+- Offline by default; traversal skips `.git`, `node_modules`, `__pycache__`, and `.venv` and rejects out-of-root symlinks. Network calls happen only with `--resolve-shortlinks`, validating all DNS records per hop with IP-pinned connections against SSRF/DNS rebinding and per-hop budget accounting.
 - Egress audit matches literal sinks only (authoritative table in `scanner/egress_probe.py`, synced to `SKILL.md` and verified in tests). No type inference: exercised client aliases (`client = requests.Session()`) degrade to `unknown-incomplete` (exit `3`); `getattr`, `exec`, concatenated hosts, and binaries are out of scope.
 - Built-in exemptions (`data/exemptions.json`: W3C/schema/MDN and RFC 2606 placeholders) are counted in `excluded_exempt` and bound to a sibling `<report>.exemptions.json` via `exemptions_sha`.
 - Census round-1 review, I1 declaration lint, benchmark notes, and owner notification log: [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md), [docs/declaration-lint.md](docs/declaration-lint.md), and [docs/notifications.md](docs/notifications.md).

@@ -164,6 +164,14 @@ function readSimpleYaml(block) {
     }
 
     if (rest === '') continue
+    const isQuoted =
+      rest.length >= 2 &&
+      ((rest[0] === '"' && rest[rest.length - 1] === '"') ||
+        (rest[0] === "'" && rest[rest.length - 1] === "'"))
+    if (!isQuoted && /^(?:true|false)$/i.test(rest)) {
+      data[key] = rest.toLowerCase() === 'true'
+      continue
+    }
     data[key] = unquote(rest)
   }
   return data

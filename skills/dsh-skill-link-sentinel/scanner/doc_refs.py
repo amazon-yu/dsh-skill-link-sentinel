@@ -34,7 +34,15 @@ _NEGATION = ("并非", "不是", "不要", "切勿", "禁止", "别", "勿", "�
 _NEGATION_EN = re.compile(r"(?i)\b(not|never|do\s+not|don't|avoid|merely|only referenced)\b")
 
 
+_MAX_DOC_BYTES = 2 * 1024 * 1024
+
+
 def _read_text(path: Path) -> str:
+    try:
+        if path.stat().st_size > _MAX_DOC_BYTES:
+            return ""
+    except OSError:
+        return ""
     for enc in ("utf-8-sig", "utf-8", "latin-1"):
         try:
             return path.read_text(encoding=enc)
@@ -215,7 +223,7 @@ def _mentions_directory_only(root: Path, parent_rel: str, child_rel: str) -> boo
     child_dir = (root / child_rel).parent.as_posix()
     name = (root / child_rel).name
     for ref, _pos, _a in _iter_references(text):
-        if ref.rstrip("/") == child_dir.rstrip("/") and child_rel not in text[:0]:
+        if ref.rstrip("/") == child_dir.rstrip("/"):
             if name not in text:
                 return True
     return False

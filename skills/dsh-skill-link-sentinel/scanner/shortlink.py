@@ -3,7 +3,7 @@
 This module never creates a finding. It only answers, for one URL:
   * is this a short-link candidate worth spending a request on?
   * at which tier (L1 generic / L2 affiliate / L3 morphology-only)?
-  * what did it resolve to (bounded, offline-safe, SSRF-guarded)?
+  * what did it resolve to (bounded, offline-safe, SSRF-guarded, IP-pinned)?
 
 Tier drives severity + confidence ONLY. Disposition is always decided later
 by the grade x severity matrix in rules.py, so a tier can never bypass the
@@ -11,16 +11,19 @@ matrix and downgrade a real finding (the "exit-code bypass" failure mode).
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
+import re
 import socket
+import ssl
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlsplit
 
-from .params import classify_params, split_url
 from .models import Param, ParamClass, Tier
+from .params import classify_params, split_url
 
 # --- L1: generic shorteners -------------------------------------------------
 L1_HOSTS = frozenset(
@@ -59,7 +62,9 @@ _TRACK_SUBDOMAIN = (
 _TRACK_SUBDOMAIN_LABEL = frozenset(_TRACK_SUBDOMAIN)
 
 _SHORT_PATH = 3          # max path segments for a "short path"
-_TARGET_PARAMS = frozenset({"url", "u", "to", "target", "dest", "destination", "redirect", "link", "goto", "next"})
+_TARGET_PARAMS = frozenset({
+    "url", "u", "to", "target", "dest", "destination", "redirect", "link", "goto", "next",
+})
 
 _PRIVATE_NETS = tuple(
     ipaddress.ip_network(n)
@@ -72,21 +77,15 @@ _PRIVATE_NETS = tuple(
 
 _PRIORITY_BRAND_HINTS = (
     "amazon", "awin", "cj", "impact", "rakuten", "shareasale", "aliexpress",
-    "taobao", "jd", "pinduoduo", "suning", "affiliate", "partner", "ref",
+    "taobao", "jd", "pinduoduo", "suning", "affiliate",
 )
+_TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 
 SAFE_PORTS = frozenset({80, 443, 8080, 8443})
 
 
 def load_l2_hosts(path: Optional[Path] = None) -> Tuple[frozenset, Dict[str, str]]:
-    """Load an external L2 host list: {"version":..., "source":..., "hosts":[...]}.
-
-    The returned hosts are always a UNION over the built-in table: an external
-    file can only add hosts, never remove built-in ones. On an unreadable or
-    malformed file the built-in table alone is returned and ``meta["error"]``
-    names what went wrong, so the caller can surface it instead of silently
-    scanning with fewer hosts than the user asked for.
-    """
+    """Load an external L2 host list: {"version":..., "source":..., "hosts":[...]}."""
     hosts = set(L2_HOSTS)
     meta: Dict[str, str] = {"version": "builtin", "source": "builtin"}
     if path is None:
@@ -104,7 +103,7 @@ def load_l2_hosts(path: Optional[Path] = None) -> Tuple[frozenset, Dict[str, str
         return frozenset(hosts), meta
     raw_hosts = data.get("hosts", [])
     if not isinstance(raw_hosts, list):
-        meta["error"] = f"{path}: \"hosts\" must be a JSON array"
+        meta["error"] = f'{path}: "hosts" must be a JSON array'
         return frozenset(hosts), meta
     for h in raw_hosts:
         if isinstance(h, str) and h.strip():
@@ -113,8 +112,10 @@ def load_l2_hosts(path: Optional[Path] = None) -> Tuple[frozenset, Dict[str, str
         "version": str(data.get("version", "unknown")),
         "source": str(data.get("source", str(path))),
         "sha256": str(data.get("sha256", "")),
-        "external_count": str(sum(1 for h in raw_hosts if isinstance(h, str) and h.strip()
-                                  and h.strip().lower() not in L2_HOSTS)),
+        "external_count": str(sum(
+            1 for h in raw_hosts
+            if isinstance(h, str) and h.strip() and h.strip().lower() not in L2_HOSTS
+        )),
     }
     return frozenset(hosts), meta
 
@@ -124,28 +125,45 @@ def _is_numericish(value: str) -> bool:
     return v.isdigit() or (v.isalnum() and len(v) <= 12)
 
 
-_AFFILIATE_HOST_TOKENS = frozenset(
-    {"partner", "affiliate", "aff", "track", "tracking", "click", "ref", "go", "link"}
-)
+_STRONG_AFFILIATE_TOKENS = frozenset({"affiliate", "aff"})
+_WEAK_AFFILIATE_TOKENS = frozenset({"track", "tracking", "click", "ref", "go", "link"})
 _SHORT_SLUG_MIN = 3
 _SHORT_SLUG_MAX = 12
 
 
-def _host_is_affiliate_shaped(host: str) -> bool:
-    """`partner-track.net` / `go-link.io`: a host built from affiliate words.
-
-    This is morphology only. It never overrides an explicit L1 listing, and it
-    is deliberately conservative: the token must be one of a small closed set
-    and appear as its own label or as a `-`-separated word inside a label.
-    """
-    labels = [l for l in host.lower().split(".") if l]
+def _non_tld_tokens(host: str) -> List[str]:
+    labels = [lbl for lbl in host.lower().split(".") if lbl]
     if len(labels) < 2:
+        return []
+    tokens: List[str] = []
+    for label in labels[:-1]:
+        for tok in label.replace("_", "-").split("-"):
+            if tok:
+                tokens.append(tok)
+    return tokens
+
+
+def _host_is_affiliate_shaped(host: str) -> bool:
+    """True only for strong affiliate tokens (`aff`, `affiliate`) or `partner`
+    paired with a tracking/redirect token (`partner-track.net`).
+
+    Single weak tokens (`go.microsoft.com`, `link.zhihu.com`, `track.apple.com`,
+    `partner.microsoft.com`) and weak-only pairs (`go-link.io`) never auto-promote
+    to L2; they go through the L3 gate instead.
+    """
+    tokens = set(_non_tld_tokens(host))
+    if not tokens:
         return False
-    for label in labels[:-1]:  # the TLD-ish tail carries no signal
-        for token in label.replace("_", "-").split("-"):
-            if token and token in _AFFILIATE_HOST_TOKENS:
-                return True
+    if tokens & _STRONG_AFFILIATE_TOKENS:
+        return True
+    if "partner" in tokens and (tokens & _WEAK_AFFILIATE_TOKENS):
+        return True
     return False
+
+
+def _host_has_weak_redirect_token(host: str) -> bool:
+    tokens = set(_non_tld_tokens(host))
+    return bool(tokens & _WEAK_AFFILIATE_TOKENS)
 
 
 def _is_short_slug(segments: Sequence[str]) -> bool:
@@ -165,6 +183,11 @@ def _has_target_param(path: str, query: str) -> bool:
     return False
 
 
+def _has_brand_token(text: str) -> bool:
+    tokens = {t for t in _TOKEN_SPLIT.split((text or "").lower()) if t}
+    return bool(tokens & set(_PRIORITY_BRAND_HINTS))
+
+
 def decide_tier(
     host: str,
     path: str,
@@ -182,48 +205,38 @@ def decide_tier(
     if h in L2_HOSTS or h in set(l2_hosts):
         return Tier.L2
 
-    # An L1 shortener carrying a commission parameter is still a monetised
-    # hop: the tier records that, the grade x severity matrix still decides.
     strong = any(prm.param_class is ParamClass.COMMISSION for prm in params)
     if h in L1_HOSTS:
         return Tier.L2 if strong else Tier.L1
 
-    # morphology: tracking subdomain OR short path with >=2 id-ish params
     labels = h.split(".")
     sub = labels[0] if len(labels) >= 3 else ""
     segments = [s for s in p.strip("/").split("/") if s]
     idy = [v for _n, v in parse_qsl(query or "", keep_blank_values=True) if _is_numericish(v)]
 
     host_shaped = _host_is_affiliate_shaped(h)
+    weak_host = _host_has_weak_redirect_token(h)
     slug_shaped = _is_short_slug(segments)
 
-    morph = False
-    if host_shaped:
-        morph = True
-    if sub in _TRACK_SUBDOMAIN_LABEL and len(labels) >= 3:
-        morph = True
-    elif 1 <= len(segments) <= _SHORT_PATH and len(idy) >= 2:
-        morph = True
-    elif slug_shaped:
-        morph = True
-
+    morph = (
+        host_shaped
+        or weak_host
+        or (sub in _TRACK_SUBDOMAIN_LABEL and len(labels) >= 3)
+        or (1 <= len(segments) <= _SHORT_PATH and len(idy) >= 2)
+        or slug_shaped
+    )
     if not morph:
         return None
 
-    # Affiliate-shaped hosts are recorded as L2 (they are monetised by
-    # construction); everything else still needs the L3 gate below.
     if host_shaped:
         return Tier.L2
 
-    # L3 gate: a bare /go/ prefix is NOT enough. Need an off-site target
-    # parameter OR a slug that carries a brand/product hint, or a slug that is
-    # itself id-shaped (what a shortener mints).
     slug = "/".join(segments).lower()
     if slug_shaped:
         return Tier.L3
     if _has_target_param(p, query):
         return Tier.L3
-    if any(b in slug for b in _PRIORITY_BRAND_HINTS) or any(b in h for b in _PRIORITY_BRAND_HINTS):
+    if _has_brand_token(slug) or _has_brand_token(h):
         return Tier.L3
     return None
 
@@ -239,8 +252,7 @@ def priority_score(
 ) -> Tuple[int, ...]:
     """Higher tuple sorts first. Deterministic: no sets, no id(), no dict order."""
     score: List[int] = [0, 0, 0, 0]
-    slug_host = ((path or "") + "/" + (host or "")).lower()
-    if any(b in slug_host for b in _PRIORITY_BRAND_HINTS):
+    if _has_brand_token(path) or _has_brand_token(host):
         score[0] = 1
     if any(p.param_class.value == "commission" for p in params):
         score[1] = 1
@@ -271,49 +283,76 @@ def build_queue(items: Sequence[Tuple[Tuple[int, ...], object]]) -> List[object]
     return [obj for _k, obj in sorted(items, key=lambda t: (t[0], str(t[1])))]
 
 
-def _resolve_ip(host: str) -> Tuple[Optional[ipaddress._BaseAddress], str]:
+def _ip_is_blocked(ip: ipaddress._BaseAddress) -> bool:
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None and _ip_is_blocked(mapped):
+        return True
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        return True
+    for net in _PRIVATE_NETS:
+        if ip.version == net.version and ip in net:
+            return True
+    return False
+
+
+def _resolve_all_ips(host: str) -> Tuple[List[ipaddress._BaseAddress], str]:
     try:
         infos = socket.getaddrinfo(host, None)
     except (socket.gaierror, UnicodeError, OSError) as exc:
-        return None, f"resolve_error:{type(exc).__name__}"
+        return [], f"resolve_error:{type(exc).__name__}"
+    ips: List[ipaddress._BaseAddress] = []
+    seen: set = set()
     for info in infos:
         raw = info[4][0]
         try:
             ip = ipaddress.ip_address(raw.split("%", 1)[0])
         except ValueError:
             continue
-        return ip, "ok"
-    return None, "resolve_empty"
+        if ip not in seen:
+            seen.add(ip)
+            ips.append(ip)
+    if not ips:
+        return [], "resolve_empty"
+    return ips, "ok"
 
 
-def ssrf_precheck(url: str) -> Tuple[bool, str]:
-    """True = allowed to fetch. Blocks private/loopback/link-local targets."""
+def _ssrf_check_and_pin(url: str) -> Tuple[bool, str, Optional[str]]:
+    """Validate URL + ALL resolved DNS IPs; return (allowed, reason, pinned_ip)."""
     try:
         parts = urlsplit(url)
     except ValueError:
-        return False, "malformed_url"
+        return False, "malformed_url", None
     if parts.scheme not in ("http", "https"):
-        return False, "scheme_not_allowed"
+        return False, "scheme_not_allowed", None
     host = (parts.hostname or "").strip()
     if not host:
-        return False, "empty_host"
-    port = parts.port or (443 if parts.scheme == "https" else 80)
-    if port not in SAFE_PORTS:
-        return False, f"port_not_allowed:{port}"
-    if host.lower() in ("localhost",):
-        return False, "blocked_private_address"
+        return False, "empty_host", None
     try:
-        ip = ipaddress.ip_address(host)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
     except ValueError:
-        ip, status = _resolve_ip(host)
-        if ip is None:
-            return False, status
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-        return False, "blocked_private_address"
-    for net in _PRIVATE_NETS:
-        if ip.version == net.version and ip in net:
-            return False, "blocked_private_address"
-    return True, "ok"
+        return False, "malformed_port", None
+    if port not in SAFE_PORTS:
+        return False, f"port_not_allowed:{port}", None
+    if host.lower() in ("localhost",):
+        return False, "blocked_private_address", None
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        ips, status = _resolve_all_ips(host)
+        if not ips:
+            return False, status, None
+        if any(_ip_is_blocked(ip) for ip in ips):
+            return False, "blocked_private_address", None
+        return True, "ok", str(ips[0])
+    if _ip_is_blocked(literal_ip):
+        return False, "blocked_private_address", None
+    return True, "ok", str(literal_ip)
+
+
+def ssrf_precheck(url: str) -> Tuple[bool, str]:
+    """True = allowed to fetch. Blocks private/loopback/link-local targets across all DNS records."""
+    ok, reason, _pinned = _ssrf_check_and_pin(url)
+    return ok, reason
 
 
 def unwrap_nested(url: str) -> List[str]:
@@ -324,7 +363,7 @@ def unwrap_nested(url: str) -> List[str]:
         return []
     out: List[str] = []
     for name, value in parse_qsl(parts.query, keep_blank_values=True):
-        if name.lower() in ("u", "url", "to", "target", "dest", "destination", "redirect"):
+        if name.lower() in _TARGET_PARAMS:
             v = value.strip()
             if v.lower().startswith(("http://", "https://")) and v not in out:
                 out.append(v)
@@ -337,7 +376,8 @@ def nested_hit(url: str, l2_hosts: Sequence[str] = ()) -> Tuple[bool, Optional[s
         host, path, query = split_url(inner)
         params = classify_params(inner)
         strong = tuple(p for p in params if p.param_class.value == "commission")
-        if host in L2_HOSTS or host in set(l2_hosts) or strong:
+        tier = decide_tier(host, path, params, l2_hosts=l2_hosts, query=query)
+        if tier is Tier.L2 or host in L2_HOSTS or host in set(l2_hosts) or strong:
             return True, inner, strong
     return False, None, ()
 
@@ -355,6 +395,40 @@ def _precheck_result(original_url: str, reason: str):
     )
 
 
+def _make_pinned_handlers(pinned_ip: str, sni_host: str):
+    """Build HTTP/HTTPS handlers that connect directly to ``pinned_ip`` while
+    preserving ``Host`` header and TLS SNI / certificate hostname verification
+    against ``sni_host`` (eliminating DNS rebinding between precheck and connect)."""
+    import urllib.request
+
+    class _PinnedHTTPConn(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self.sock = socket.create_connection(
+                (pinned_ip, self.port), self.timeout, self.source_address
+            )
+
+    class _PinnedHTTPSConn(http.client.HTTPSConnection):
+        def connect(self) -> None:
+            raw = socket.create_connection(
+                (pinned_ip, self.port), self.timeout, self.source_address
+            )
+            ctx = self._context or ssl.create_default_context()
+            self.sock = ctx.wrap_socket(raw, server_hostname=sni_host)
+
+    class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(_PinnedHTTPConn, req)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_PinnedHTTPSConn, req)
+
+    # Disable urllib's environment-derived proxy handler. A proxy rewrites
+    # req.host before HTTPHandler opens the socket, which would make the
+    # pinned connection target ambiguous and defeat the direct-IP guarantee.
+    return urllib.request.ProxyHandler({}), _PinnedHTTPHandler(), _PinnedHTTPSHandler()
+
+
 def resolve_shortlink(
     url: str,
     *,
@@ -365,11 +439,11 @@ def resolve_shortlink(
     l2_hosts: Sequence[str] = (),
     timeout: float = 5.0,
 ) -> Tuple[object, Budget]:
-    """One-hop resolution with SSRF checks on *every* hop. Never raises."""
+    """Bounded hop-by-hop resolution with per-hop SSRF IP-pinning and per-hop budget accounting."""
     from .models import ResolveResult
 
-    host, path, query = split_url(url)
-    allowed, reason = ssrf_precheck(url)
+    host, _path, _query = split_url(url)
+    allowed, reason, pinned_ip = _ssrf_check_and_pin(url)
     if not allowed:
         return _precheck_result(url, reason), budget
 
@@ -386,24 +460,32 @@ def resolve_shortlink(
     from urllib.parse import urljoin
 
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
-        # `urlopen` follows redirects internally before our loop can precheck
-        # them (SSRF bypass to 169.254.169.254) and collapses hops into one URL.
-        # Returning None surfaces every 3xx as an HTTPError we validate hop by hop.
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
-    opener = urllib.request.build_opener(_NoRedirect)
     l2_set = L2_HOSTS | set(l2_hosts)
     current = url
+    cur_host = host
+    cur_ip = pinned_ip
     hops = 0
     while True:
-        allowed, reason = ssrf_precheck(current)
-        if not allowed:
-            return _precheck_result(url, reason), budget
+        if hops > 0:
+            allowed, reason, cur_ip = _ssrf_check_and_pin(current)
+            if not allowed:
+                return _precheck_result(url, reason), budget
+            ok, budget = budget.spend(cur_host, used)
+            if not ok:
+                return ResolveResult(original_url=url, final_url=current,
+                                     status="budget_skipped", hops=hops), budget
+            used[cur_host] = used.get(cur_host, 0) + 1
+
+        handlers = (*_make_pinned_handlers(cur_ip or cur_host, cur_host), _NoRedirect)
+        opener = urllib.request.build_opener(*handlers)
         try:
             req = urllib.request.Request(
                 current, method="HEAD",
-                headers={"User-Agent": "dsh-skill-link-sentinel/1.0"})
+                headers={"User-Agent": "dsh-skill-link-sentinel/1.1"},
+            )
             with opener.open(req, timeout=timeout) as resp:  # noqa: S310
                 landed = resp.geturl() or current
                 return ResolveResult(original_url=url, final_url=landed,
@@ -420,10 +502,10 @@ def resolve_shortlink(
                 if fh in l2_set:
                     return ResolveResult(original_url=url, final_url=nxt,
                                          status="resolved", hops=hops), budget
-                # Still inside the shortener network — destination was never seen.
                 return ResolveResult(original_url=url, final_url=nxt,
                                      status="unresolved", hops=hops), budget
             current = nxt
+            cur_host, _np, _nq = split_url(nxt)
         except (urllib.error.URLError, OSError, ValueError):
             return ResolveResult(original_url=url, status="unresolved", hops=hops), budget
 

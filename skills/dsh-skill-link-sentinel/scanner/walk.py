@@ -1,49 +1,148 @@
-"""One bounded directory walk shared by every traversal site.
+"""One bounded, symlink-safe directory walk shared by every traversal site.
 
-Four call sites (main._walk, egress._read_docs, egress.scan_egress,
-provenance.build_skill_index) used to run their own ``rglob`` over the whole
-tree with their own ad-hoc filters. This module gives every site one
-primitive with one cap: the *collected* list is bounded at ``limit`` entries,
-the overshoot is counted exactly (so reports can state the precise
-truncation instead of a vague "more"), and files past the cap are never
-read or analysed — only counted.
+Guarantees:
+  * Bounded memory: at most ``limit`` matching paths are stored; extra matches
+    are counted in ``skipped``, and total visited entries stop at ``max_entries``
+    so adversarial/cyclic trees cannot exhaust memory.
+  * Boundary safety: symlinks and Windows junctions that escape ``root`` (or
+    form directory cycles) are rejected instead of followed.
+  * No silent truncation: unreadable directories and enumeration-cap hits
+    increment ``walk_errors`` so callers surface ``EXIT_SCAN_ERROR`` (3)
+    instead of pretending the tree was clean.
+  * Dependency hygiene: ``.git``, ``node_modules``, ``__pycache__`` and
+    ``.venv`` are skipped by default.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, FrozenSet, List, Optional, Tuple
 
-#: Hard cap on the collected candidate list. Matching files past this are
-#: counted and reported by the caller (``files_skipped_cap`` /
-#: ``unknown-incomplete``), never processed.
 MAX_WALK_FILES = 20_000
+MAX_ENUMERATED_ENTRIES = 200_000
+DEFAULT_SKIP_DIRS: FrozenSet[str] = frozenset({
+    ".git", "node_modules", "__pycache__", ".venv",
+})
 
 
-def collect(root: Path, *, keep: Optional[Callable[[Path], bool]] = None,
-            limit: int = MAX_WALK_FILES) -> Tuple[List[Path], int]:
-    """Return ``(files, skipped)`` for regular files under *root*.
+def _is_link_or_junction(path: str) -> bool:
+    if os.path.islink(path):
+        return True
+    probe = getattr(os.path, "isjunction", None)
+    return bool(probe and probe(path))
 
-    *files* holds at most *limit* entries passing *keep*, in sorted order
-    (reports must stay byte-stable across runs, see tests.py t44). *skipped*
-    is the exact number of matching files past the cap — the caller must
-    surface it in its metrics or verdict, never drop it. An unreadable
-    directory ends the walk with what was found so far; per-file errors
-    remain the caller's business (its stat/read handling counts them).
-    """
+
+def _stays_within(real_target: Path, real_root: Path) -> bool:
+    return real_target == real_root or real_root in real_target.parents
+
+
+def collect_checked(
+    root: Path,
+    *,
+    keep: Optional[Callable[[Path], bool]] = None,
+    limit: int = MAX_WALK_FILES,
+    skip_dirs: FrozenSet[str] = DEFAULT_SKIP_DIRS,
+    max_entries: int = MAX_ENUMERATED_ENTRIES,
+) -> Tuple[List[Path], int, int]:
+    """Return ``(files, skipped, walk_errors)`` for regular files under *root*."""
     files: List[Path] = []
     skipped = 0
+    walk_errors = 0
+    seen_entries = 0
+
     try:
-        for p in sorted(root.rglob("*")):
-            if not p.is_file():
-                continue
-            if keep is not None and not keep(p):
-                continue
-            if len(files) >= limit:
-                skipped += 1
-                continue
-            files.append(p)
+        real_root = Path(os.path.realpath(root))
     except OSError:
-        # An unreadable directory must not abort the whole walk; files found
-        # so far are still audited.
-        pass
+        return [], 0, 1
+
+    if not root.exists():
+        return [], 0, 1
+
+    visited_real_dirs = {str(real_root)}
+
+    def _on_error(_exc: OSError) -> None:
+        nonlocal walk_errors
+        walk_errors += 1
+
+    eff_max = max(max_entries, limit * 4)
+    try:
+        for dirpath, dirnames, filenames in os.walk(
+            root, topdown=True, followlinks=False, onerror=_on_error
+        ):
+            dirnames.sort()
+            kept_dirs: List[str] = []
+            for d in dirnames:
+                if d in skip_dirs:
+                    continue
+                seen_entries += 1
+                if seen_entries > eff_max:
+                    walk_errors += 1
+                    dirnames[:] = []
+                    files.sort()
+                    return files, skipped, walk_errors
+                full_d = os.path.join(dirpath, d)
+                if _is_link_or_junction(full_d):
+                    # Never traverse symlink/junction directories: prevents both
+                    # out-of-root escapes and infinite Windows junction cycles.
+                    continue
+                try:
+                    real_d = Path(os.path.realpath(full_d))
+                except OSError:
+                    walk_errors += 1
+                    continue
+                if not _stays_within(real_d, real_root):
+                    continue
+                real_key = str(real_d)
+                if real_key in visited_real_dirs:
+                    continue
+                visited_real_dirs.add(real_key)
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
+
+            filenames.sort()
+            for fn in filenames:
+                seen_entries += 1
+                if seen_entries > eff_max:
+                    walk_errors += 1
+                    files.sort()
+                    return files, skipped, walk_errors
+                full_f = os.path.join(dirpath, fn)
+                if _is_link_or_junction(full_f):
+                    try:
+                        real_f = Path(os.path.realpath(full_f))
+                    except OSError:
+                        walk_errors += 1
+                        continue
+                    if not _stays_within(real_f, real_root) or not real_f.is_file():
+                        # Out-of-root file symlinks are rejected (prevents reading
+                        # outside files into findings/reports on shared CI runners).
+                        continue
+                p = Path(full_f)
+                try:
+                    if not p.is_file():
+                        continue
+                except OSError:
+                    walk_errors += 1
+                    continue
+                if keep is not None and not keep(p):
+                    continue
+                if len(files) >= limit:
+                    skipped += 1
+                    continue
+                files.append(p)
+    except OSError:
+        walk_errors += 1
+
+    files.sort()
+    return files, skipped, walk_errors
+
+
+def collect(
+    root: Path,
+    *,
+    keep: Optional[Callable[[Path], bool]] = None,
+    limit: int = MAX_WALK_FILES,
+) -> Tuple[List[Path], int]:
+    """Backwards-compatible ``(files, skipped)`` view over :func:`collect_checked`."""
+    files, skipped, _errors = collect_checked(root, keep=keep, limit=limit)
     return files, skipped

@@ -40,14 +40,15 @@ jobs:
           python -m pip install hypothesis
           python property_tests/main.py
 
+      - name: Notification ledger sync
+        run: python scripts/render_notifications.py --check
+
       - name: Smoke scan (self, --summary)
         run: python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --summary
 
       - name: Egress audit smoke (self, --audit-egress)
-        # --self-exclude: the vendored scanner's own walk.py genuinely matches
-        # the py-walk rule (exclusion_gap, grade C) — a true positive on the
-        # tool itself that turns the egress verdict unknown-incomplete and the
-        # exit code 1. CI smokes the clean path; the self-scan case is t72.
+        # Keep the bundled implementation out of this smoke target; t_r12_05
+        # separately verifies that scanning the scanner itself is no-egress.
         run: python skills/dsh-skill-link-sentinel/scripts/run.py ./skills --audit-egress --self-exclude --summary
 
       - name: Install wheel and console-script smoke

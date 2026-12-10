@@ -18,6 +18,14 @@ inputs:
     description: 'Enable static egress disclosure audit (--audit-egress)'
     required: false
     default: 'true'
+  strict:
+    description: 'Strict policy: vendored links reach warn and declared-mention egress exits 1 (--strict)'
+    required: false
+    default: 'false'
+  strict-egress:
+    description: 'Exit 1 when egress hosts are mentioned without an outbound purpose (--strict-egress)'
+    required: false
+    default: 'false'
   resolve-shortlinks:
     description: 'Enable opt-in online shortlink resolution (--resolve-shortlinks)'
     required: false
@@ -70,6 +78,8 @@ runs:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_AUDIT_EGRESS: ${{ inputs.audit-egress }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_STRICT_EGRESS: ${{ inputs.strict-egress }}
         INPUT_RESOLVE_SHORTLINKS: ${{ inputs.resolve-shortlinks }}
         INPUT_MAX_REQUESTS: ${{ inputs.max-requests }}
         INPUT_PER_HOST: ${{ inputs.per-host }}
@@ -101,6 +111,12 @@ runs:
         fi
         if [ "$INPUT_SELF_EXCLUDE" = "true" ]; then
           ARGS+=("--self-exclude")
+        fi
+        if [ "$INPUT_STRICT" = "true" ]; then
+          ARGS+=("--strict")
+        fi
+        if [ "$INPUT_STRICT_EGRESS" = "true" ]; then
+          ARGS+=("--strict-egress")
         fi
         if [ -n "$INPUT_L2_HOSTS" ]; then
           ARGS+=("--l2-hosts" "$INPUT_L2_HOSTS")

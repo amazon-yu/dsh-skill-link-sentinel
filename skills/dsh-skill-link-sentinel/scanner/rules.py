@@ -95,7 +95,10 @@ def _context_upgrades(
             out.append(p)
             continue
         if strong_hit or l2_hit:
-            if p.name.lower() in ("ref", "ref_id", "clickid", "click_id", "pid", "cid", "sid"):
+            if p.name.lower() in (
+                "ref", "ref_id", "clickid", "click_id", "pid", "cid", "sid",
+                "subid", "sub_id", "clickref", "camp", "campid", "tag",
+            ):
                 out.append(p)
     return tuple(out)
 
@@ -110,7 +113,9 @@ def _final_is_l2(resolved: ResolveResult, l2_hosts: Sequence[str] = ()) -> bool:
 
 
 def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
-                 *, l2_hosts: Sequence[str] = ()) -> Optional[Finding]:
+                 *, l2_hosts: Sequence[str] = (), strict: bool = False) -> Optional[Finding]:
+    from .shortlink import nested_hit as _nested_hit
+
     params = signal.params or classify_params(signal.url)
     strong = _strong(params)
     ctx = _context(params)
@@ -127,7 +132,17 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
             if signal.tier is not None and signal.tier is not Tier.L2:
                 tier_upgraded_from = signal.tier.value
 
-    all_strong = strong + tuple(p for p in hop_params if p.param_class is ParamClass.COMMISSION)
+    is_nested, _inner_url, nested_strong = _nested_hit(signal.url, l2_hosts)
+    if not is_nested and final_url:
+        is_nested, _inner_url, nested_strong = _nested_hit(final_url, l2_hosts)
+    if resolved is not None and resolved.nested_affiliate:
+        is_nested = True
+
+    all_strong = (
+        strong
+        + tuple(p for p in hop_params if p.param_class is ParamClass.COMMISSION)
+        + nested_strong
+    )
     upgraded_ctx = _context_upgrades(signal, ctx, params=params, resolved=resolved,
                                      l2_hosts=l2_hosts)
 
@@ -141,30 +156,15 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
         and _final_is_l2(resolved, l2_hosts)
     )
     host_is_monetised = (signal.tier is Tier.L2 or resolved_is_l2) and not strong
+    vendored_cap = Disposition.WARN if strict else Disposition.NOTE
 
     # M3 two-tier code handling, tier 1: a URL inside a shell-ish fence with
     # an install/fetch verb on or beside its line plausibly gets executed by
     # a reader pasting the block. It must not vanish into the code-block
     # filter.
-    #
-    # Two tiers by URL nature, reusing the existing L2 list via signal.tier
-    # (set in pass 1 by decide_tier against l2_hosts.json):
-    #   * an affiliate short-link pasted into a shell fence is monetised by
-    #     construction — Grade B / HIGH, i.e. WARN, so it reaches the default
-    #     gate and exits 2;
-    #   * any other URL is a plain install/fetch hazard — Grade C / MEDIUM,
-    #     i.e. NOTE. It stays in the report (and --fail-on low still lifts it
-    #     to exit 2), but routine `pip install -i <mirror>` and
-    #     `git clone https://github.com/...` no longer trip the default gate.
-    #     Attribution is this tool's job; executable-URL danger belongs to a
-    #     skill-security scanner.
     if signal.in_code_block and signal.code_exec:
         provenance = signal.provenance or Provenance()
-        # A commission parameter is evidence on its own, inside a fence as
-        # much as in prose. Checking only the L2 host let the same link fall
-        # from Grade A / BLOCK to Grade C / NOTE merely by being moved into a
-        # bash block — the gate could be bypassed by relocating the link.
-        if signal.tier is Tier.L2 or all_strong:
+        if signal.tier is Tier.L2 or all_strong or is_nested:
             grade = Grade.B
             severity = Severity.HIGH
             basis = "code_block_monetised_exec"
@@ -180,6 +180,9 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
                 message = "executable code block carries a URL (in a file SKILL.md does not reference)"
             else:
                 message = "executable code block carries a URL (shell fence + install/fetch command)"
+        disposition = disposition_for(grade, severity)
+        if provenance.vendored and _DISPOSITION_RANK[disposition] > _DISPOSITION_RANK[vendored_cap]:
+            disposition = vendored_cap
         return Finding(
             primary_key=primary_key_of(signal),
             signal_url=signal.url,
@@ -188,25 +191,30 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
             line=signal.line,
             grade=grade,
             severity=severity,
-            disposition=disposition_for(grade, severity),
+            disposition=disposition,
             message=message,
             severity_basis=basis,
             matched_params=(),
             tier=tier_used.value if tier_used else None,
             tier_upgraded_from=tier_upgraded_from,
-            nested_affiliate=bool(resolved.nested_affiliate) if resolved else False,
+            nested_affiliate=is_nested,
             provenance=provenance,
             context_downgraded=False,
             shortlink_resolved_to=final_url,
         )
 
-    if not all_strong and not upgraded_ctx and not host_is_monetised:
+    if not all_strong and not upgraded_ctx and not host_is_monetised and not is_nested:
         return None
 
-    if all_strong or host_is_monetised:
+    if all_strong or host_is_monetised or is_nested:
         grade = Grade.A
         severity = Severity.HIGH
-        basis = "strong_commission_param" if all_strong else "affiliate_shortlink_host"
+        if is_nested and not strong and not host_is_monetised:
+            basis = "nested_affiliate_url"
+        elif all_strong:
+            basis = "strong_commission_param"
+        else:
+            basis = "affiliate_shortlink_host"
         if resolved is not None and resolved.status == "ssrf_blocked":
             basis += "+ssrf_blocked"
         elif resolved is not None and resolved.status == "precheck_blocked":
@@ -234,14 +242,17 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
 
     provenance = signal.provenance or Provenance()
     disposition = disposition_for(grade, severity)
-    message = "affiliate/commission parameter present"
+    if is_nested and not strong and not host_is_monetised:
+        message = "redirect wrapper carries a nested affiliate/commission URL"
+    else:
+        message = "affiliate/commission parameter present"
     if provenance.vendored:
-        # cap at WARN: never escalate, but do not soften NOTE/SUPPRESS either
-        if _DISPOSITION_RANK[disposition] > _DISPOSITION_RANK[Disposition.WARN]:
-            disposition = Disposition.WARN
-        message = "affiliate/commission parameter present (in a file SKILL.md does not reference)"
+        # default cap at NOTE (exit 1); --strict restores WARN (exit 2)
+        if _DISPOSITION_RANK[disposition] > _DISPOSITION_RANK[vendored_cap]:
+            disposition = vendored_cap
+        message = f"{message} (in a file SKILL.md does not reference)"
     if provenance.directory_listing_only and not provenance.authored:
-        message = "affiliate/commission parameter present (directory-level reference only)"
+        message = f"{message} (directory-level reference only)"
 
     matched = tuple(sorted({p.name for p in all_strong} | {p.name for p in upgraded_ctx}))
 
@@ -259,9 +270,9 @@ def make_finding(signal: LinkSignal, resolved: Optional[ResolveResult] = None,
         matched_params=matched,
         tier=tier_used.value if tier_used else None,
         tier_upgraded_from=tier_upgraded_from,
-        nested_affiliate=bool(resolved.nested_affiliate) if resolved else False,
+        nested_affiliate=is_nested,
         provenance=provenance,
-        context_downgraded=not bool(strong),
+        context_downgraded=not bool(strong or is_nested),
         shortlink_resolved_to=final_url,
     )
 

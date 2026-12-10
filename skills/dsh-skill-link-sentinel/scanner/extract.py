@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from typing import List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from .models import LinkSignal
 
@@ -77,14 +78,14 @@ _PLACEHOLDER_PATTERNS = (
     re.compile(r"(?i)<[a-z_][a-z0-9_-]*>"),
     re.compile(r"(?i)\{[a-z_][a-z0-9_-]*\}"),
     re.compile(r"(?i)\$\{?[a-z_][a-z0-9_]*\}?"),
-    re.compile(r"(?i)example[_-]?id|placeholder|todo"),
+    re.compile(r"(?i)example[_-]?id|placeholder|todo[_-]?(?:id|key|code|token|aff)\b|[?&][^=&#]+=(?:todo|fixme)(?:[&#]|$)"),
 )
 
 _EXAMPLE_HOSTS = frozenset(
     {
         "example.com", "example.org", "example.net", "example.edu",
         "localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1",
-        "test.com", "test.org", "invalid", "example.invalid",
+        "invalid", "example.invalid",
     }
 )
 _EXAMPLE_HOST_SUFFIX = (".example.com", ".example.org", ".example.net", ".test", ".invalid", ".localhost")
@@ -94,14 +95,11 @@ _IMG_EXT = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".bmp", ".
 
 def _split_host_path(url: str) -> Tuple[str, str]:
     try:
-        without_scheme = url.split("://", 1)[1]
-    except IndexError:
+        parts = urlsplit(url)
+    except ValueError:
         return "", ""
-    host_path = without_scheme.split("#", 1)[0]
-    if "/" in host_path:
-        host, path = host_path.split("/", 1)
-        return host.lower(), "/" + path
-    return host_path.lower(), ""
+    host = (parts.hostname or "").lower().rstrip(".")
+    return host, parts.path or ""
 
 
 def is_placeholder(url: str) -> bool:
@@ -151,17 +149,25 @@ def strip_code_spans(
     in_fence = False
     fence_start = 0
     fence_lang = ""
+    fence_char = ""
+    fence_len = 0
     for line in lines:
         start, end = offset, offset + len(line)
         offset = end
         stripped = line.strip()
         fm = _FENCE_RE.match(line)
         if fm:
-            if not in_fence:
+            marker = fm.group(1)
+            rest = (fm.group(2) or "").strip()
+            if not in_fence and not (marker[0] == "`" and "`" in rest):
                 in_fence = True
                 fence_start = start
-                fence_lang = (fm.group(2) or "").strip().lower()
-            else:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                tokens = rest.split()
+                fence_lang = tokens[0].lower() if tokens else ""
+                continue
+            if in_fence and marker[0] == fence_char and len(marker) >= fence_len and not rest:
                 in_fence = False
                 removed.append((fence_start, end))
                 spans.append({"start": fence_start, "end": end,
@@ -169,13 +175,13 @@ def strip_code_spans(
                 for i in range(fence_start, end):
                     if chars[i] != "\n":
                         chars[i] = " "
-            continue
+                continue
         if in_fence:
             for i in range(start, end):
                 if chars[i] != "\n":
                     chars[i] = " "
             continue
-        if _INDENT_RE.match(line) and not stripped.startswith("```"):
+        if _INDENT_RE.match(line) and not stripped.startswith(("```", "~~~")):
             for i in range(start, end):
                 if i < len(chars) and chars[i] != "\n":
                     chars[i] = " "

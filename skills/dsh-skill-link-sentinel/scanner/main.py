@@ -30,6 +30,7 @@ from .report import (
     exit_code_for,
     findings_by_grade,
     overall_verdict,
+    validate_json_out,
     verdict_of,
 )
 from .rules import make_finding, make_unresolved_finding, merge_findings, sort_findings
@@ -67,9 +68,9 @@ def _walk(root: Path, *, skip_self: bool = False) -> Tuple[List[Path], int, int,
             return False
         return p.suffix.lower() in _TEXT_SUFFIXES
 
-    files, cap_skipped = walk_mod.collect(root, keep=keep, limit=_MAX_FILES)
+    files, cap_skipped, walk_errors = walk_mod.collect_checked(root, keep=keep, limit=_MAX_FILES)
     seen = len(files)
-    errors = cap_skipped
+    errors = cap_skipped + walk_errors
     kept: List[Path] = []
     for p in files:
         try:
@@ -176,15 +177,20 @@ def _build_findings(
     *,
     allow_follow: bool,
     l2_hosts,
+    strict: bool = False,
 ) -> List[Finding]:
     """Judge every signal into findings and account for unresolved shortlinks."""
     findings: List[Finding] = []
     covered: set = set()
+    unwrap_hits = 0
     for sig in signals:
-        f = make_finding(sig, resolved_map.get(id(sig)), l2_hosts=l2_hosts)
+        f = make_finding(sig, resolved_map.get(id(sig)), l2_hosts=l2_hosts, strict=strict)
         if f is not None:
             findings.append(f)
             covered.add(id(sig))
+            if f.nested_affiliate:
+                unwrap_hits += 1
+    net.unwrap_hit_count = unwrap_hits
 
     unresolved_offline = 0
     unresolved_total = 0
@@ -221,15 +227,17 @@ def _build_findings(
 
 def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: int = 4,
          l2_path: Optional[str] = None, allow_follow: bool = False,
-         skip_self: bool = False, exempt_path: Optional[str] = None) -> Tuple[List[Finding], Metrics]:
+         skip_self: bool = False, exempt_path: Optional[str] = None,
+         strict: bool = False) -> Tuple[List[Finding], Metrics]:
+    eff_follow = bool(allow_follow or follow)
     if not root.is_dir():
         return [], _early_exit_metrics(allow_follow=False, warnings=[])
     l2_hosts, l2_meta = load_l2_hosts(l2_path)
     if l2_meta.get("error"):
-        return [], _early_exit_metrics(allow_follow=allow_follow, warnings=[l2_meta["error"]])
+        return [], _early_exit_metrics(allow_follow=eff_follow, warnings=[l2_meta["error"]])
     exempt_entries, exempt_meta = load_exemptions(exempt_path)
     if exempt_meta.get("error"):
-        return [], _early_exit_metrics(allow_follow=allow_follow, warnings=[exempt_meta["error"]])
+        return [], _early_exit_metrics(allow_follow=eff_follow, warnings=[exempt_meta["error"]])
 
     signals, det, scan_errors = _collect_signals(
         root, l2_hosts=l2_hosts, exempt_entries=exempt_entries, skip_self=skip_self
@@ -239,16 +247,16 @@ def scan(root: Path, *, follow: bool = False, max_requests: int = 60, per_host: 
         max_requests=max_requests,
         per_host=per_host,
         l2_hosts=l2_hosts,
-        allow_follow=allow_follow,
+        allow_follow=eff_follow,
         resolve_fn=resolve_shortlink,
     )
     findings = _build_findings(
-        signals, resolved_map, net, allow_follow=allow_follow, l2_hosts=l2_hosts
+        signals, resolved_map, net, allow_follow=eff_follow, l2_hosts=l2_hosts, strict=strict
     )
     metrics = Metrics(
         det=det,
         network=net,
-        network_enabled=allow_follow,
+        network_enabled=eff_follow,
         findings_by_grade=findings_by_grade(findings),
         scan_errors=scan_errors,
     )
@@ -279,6 +287,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="skip this tool's own skill directory when scanning a repo that ships it")
     p.add_argument("--audit-egress", action="store_true", dest="audit_egress",
                    help="statically audit outbound code hosts against repo docs (default: off)")
+    p.add_argument("--strict", action="store_true",
+                   help="strict policy: vendored monetised links trip warn (exit 2) and declared-mention egress exits 1")
+    p.add_argument("--strict-egress", action="store_true", dest="strict_egress",
+                   help="treat declared-mention egress (host named without outbound purpose) as exit 1")
     p.add_argument("--format", choices=("json", "text"), default="json",
                    help="output style: json (default) or text (human-readable summary)")
     p.add_argument("--top", type=int, default=20, metavar="N",
@@ -355,6 +367,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     _ensure_utf8_stdio()
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     root = Path(args.root).expanduser().resolve()
+    out_err = validate_json_out(args.json_out, root)
+    if out_err is not None:
+        print(f"dsh-skill-link-sentinel: error: {out_err}", file=sys.stderr)
+        return EXIT_SCAN_ERROR
     egress = None
     egress_pool = None
     if getattr(args, "audit_egress", False):
@@ -372,6 +388,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         l2_path=args.l2_hosts,
         skip_self=getattr(args, "self_exclude", False),
         exempt_path=getattr(args, "exempt_file", None),
+        strict=bool(getattr(args, "strict", False)),
     )
     if egress_pool is not None:
         egress = egress_future.result()
@@ -379,13 +396,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     compact = bool(getattr(args, "compact", False))
     if compact:
         args.format = "json"
-    text = emit_report(
-        findings, metrics, args.json_out,
-        network_enabled=args.allow_follow,
-        fail_on=args.fail_on,
-        egress=egress,
-        compact=compact,
-    )
+    try:
+        text = emit_report(
+            findings, metrics, args.json_out,
+            network_enabled=args.allow_follow,
+            fail_on=args.fail_on,
+            egress=egress,
+            compact=compact,
+        )
+    except OSError as exc:
+        print(f"dsh-skill-link-sentinel: error: cannot write report: {exc}", file=sys.stderr)
+        return EXIT_SCAN_ERROR
     verdict = overall_verdict(
         verdict_of(findings, metrics, fail_on=args.fail_on),
         egress.verdict if egress else None,
@@ -408,6 +429,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 or metrics.network.ssrf_blocked_count > 0
             )
         ),
+        strict_egress=bool(getattr(args, "strict", False) or getattr(args, "strict_egress", False)),
     )
 
 

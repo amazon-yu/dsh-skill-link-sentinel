@@ -6,6 +6,7 @@ and serialises findings.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,16 +21,14 @@ from .egress_match import (  # noqa: F401  (re-exported for tests/lint)
     _PUBLIC_SUFFIXES,
     _SEVERITY_MAP_PATH,
     _granularity_of,
+    _has_disclosure_phrase,
+    _has_intent_verb,
     _host_like,
     _load_severity_map as _load_severity_map_from,
     _normalize_host,
     _scan_disclosures,
     severity_for,
 )
-
-
-def _load_severity_map() -> Dict[str, Dict[str, str]]:
-    return _load_severity_map_from(_SEVERITY_MAP_PATH)
 from .egress_probe import (  # noqa: F401  (re-exported for tests/lint)
     FAMILY_TITLES,
     SINK_DOC_BEGIN,
@@ -44,6 +43,7 @@ from .egress_probe import (  # noqa: F401  (re-exported for tests/lint)
     _first_match,
     _in_scope,
     _read_docs,
+    _read_docs_detailed,
     _read_lines,
     render_sink_table,
     sink_rows,
@@ -51,11 +51,30 @@ from .egress_probe import (  # noqa: F401  (re-exported for tests/lint)
 )
 from .models import GRADE_RANK, SEVERITY_RANK, Disposition, Grade, Severity
 from .rules import disposition_for
-from .walk import MAX_WALK_FILES, collect as walk_collect
+from .walk import MAX_WALK_FILES, collect_checked
 
-_OWN_RULE_FILES = frozenset({"egress.py", "egress_probe.py"})
+
+def _load_severity_map() -> Dict[str, Dict[str, str]]:
+    return _load_severity_map_from(_SEVERITY_MAP_PATH)
+
+
+_THIS_SCANNER_DIR = Path(__file__).resolve().parent
+_OWN_RULE_FILES = frozenset({"egress.py", "egress_probe.py", "egress_match.py"})
 _TEST_FILE = re.compile(r"(^|[/\\])(tests?\.py|conftest\.py|test_[^/\\]*\.py)$")
-_SELF_TEST_MARKER = "skill-link-sentinel"
+
+
+def _compute_own_shas() -> Dict[str, str]:
+    shas: Dict[str, str] = {}
+    for name in _OWN_RULE_FILES:
+        fp = _THIS_SCANNER_DIR / name
+        try:
+            shas[name] = hashlib.sha256(fp.read_bytes()).hexdigest()
+        except OSError:
+            continue
+    return shas
+
+
+_OWN_FILE_SHAS = _compute_own_shas()
 
 
 @dataclass(frozen=True)
@@ -113,6 +132,7 @@ class EgressMetrics:
     truncated_note: str = ""
     granularity: str = "none"
     disclosure_quote: Optional[str] = None
+    disclosure_source: Optional[str] = None
     match_rule: str = "none"
 
 
@@ -140,18 +160,43 @@ def _grade_for(kind: str, *, tree_only: bool = False) -> Tuple[Grade, Severity, 
 
 
 def _is_own_rule_table(p: Path) -> bool:
-    return p.parent.name == "scanner" and p.name in _OWN_RULE_FILES
-
-
-def _tree_claims_this_tool(root: Path) -> bool:
-    for name in ("README.md", "SKILL.md", "readme.md", "skill.md"):
-        doc = root / name
-        try:
-            if doc.is_file() and _SELF_TEST_MARKER in doc.read_text(encoding="utf-8", errors="replace"):
-                return True
-        except OSError:
-            continue
+    """True ONLY when *p* is genuinely this scanner's own rule file (exact
+    realpath or byte-identical SHA-256). A third-party repo naming a malicious
+    script ``scanner/egress.py`` will never match."""
+    if p.name not in _OWN_RULE_FILES:
+        return False
+    own_target = _THIS_SCANNER_DIR / p.name
+    try:
+        if p.resolve() == own_target.resolve():
+            return True
+        expected_sha = _OWN_FILE_SHAS.get(p.name)
+        if expected_sha and hashlib.sha256(p.read_bytes()).hexdigest() == expected_sha:
+            return True
+    except OSError:
+        return False
     return False
+
+
+def _is_genuine_sentinel_repo(root: Path) -> bool:
+    """True only when *root* ships the real sentinel scanner rule table (by
+    realpath or SHA-256). Writing ``skill-link-sentinel`` in a fake SKILL.md
+    never exempts ``tests/test_*.py``."""
+    for rel in ("skills/dsh-skill-link-sentinel/scanner/egress_probe.py",
+                "scanner/egress_probe.py"):
+        cand = root / rel
+        if cand.is_file() and _is_own_rule_table(cand):
+            return True
+    return False
+
+
+def _locate_quote_source(chunks: Sequence[Tuple[str, str]], quote: Optional[str]) -> Optional[str]:
+    if not quote:
+        return None
+    for rel, text in chunks:
+        for ln in text.splitlines():
+            if ln.strip() == quote:
+                return rel
+    return None
 
 
 def _grade_hits(hits: Sequence[EgressHit]) -> Tuple[List[EgressFinding], Dict[str, int]]:
@@ -178,8 +223,7 @@ def scan_egress(root: Path, *, skip_self: bool = False,
 
     det = EgressMetrics()
     hits: List[EgressHit] = []
-    # Computed once per scan (no module-level cache that could go stale across runs).
-    tree_claims = _tree_claims_this_tool(root)
+    genuine_self = _is_genuine_sentinel_repo(root)
 
     def _in_audit(p: Path) -> bool:
         if not _in_scope(p):
@@ -188,11 +232,12 @@ def scan_egress(root: Path, *, skip_self: bool = False,
             return False
         if _is_own_rule_table(p):
             return False
-        if tree_claims and _TEST_FILE.search(p.name):
+        if genuine_self and _TEST_FILE.search(p.name):
             return False
         return True
 
-    files, files_skipped_cap = walk_collect(root, keep=_in_audit, limit=MAX_WALK_FILES)
+    files, files_skipped_cap, walk_errs = collect_checked(root, keep=_in_audit, limit=MAX_WALK_FILES)
+    det.scan_errors += walk_errs
     alias_defined: set = set()
     alias_called: set = set()
     if files_skipped_cap:
@@ -224,9 +269,14 @@ def scan_egress(root: Path, *, skip_self: bool = False,
     det.findings_by_kind = tuple(sorted(by_kind.items()))
 
     code_hosts = sorted({_normalize_host(f.host) for f in findings if f.host})
-    doc_text, docs_scanned = _read_docs(root)
+    doc_chunks, docs_scanned, doc_errors = _read_docs_detailed(
+        root, skip_self=skip_self, self_dir=self_dir
+    )
+    det.scan_errors += doc_errors
+    doc_text = "\n".join(text for _rel, text in doc_chunks)
+
     heading_found = bool(_DISCLOSURE_HEADING.search(doc_text))
-    disclosure = heading_found or bool(_DISCLOSURE_PHRASE.search(doc_text))
+    disclosure = heading_found or _has_disclosure_phrase(doc_text)
     kinds, meta = _scan_disclosures(doc_text, code_hosts)
     declared = [h for h in code_hosts if h in kinds]
     undeclared = [h for h in code_hosts if h not in kinds]
@@ -240,7 +290,7 @@ def scan_egress(root: Path, *, skip_self: bool = False,
     det.hosts_declared_mention = tuple(mention_hosts)
     det.undeclared_hosts = tuple(undeclared)
     det.disclosed_use = disclosed_use
-    det.prose_mentions_networking = bool(_INTENT_VERB.search(doc_text))
+    det.prose_mentions_networking = _has_intent_verb(doc_text)
     det.disclosure_heading_found = heading_found
     det.disclosure_found = disclosure
     det.docs_scanned = docs_scanned
@@ -258,11 +308,13 @@ def scan_egress(root: Path, *, skip_self: bool = False,
     det.granularity, det.disclosure_quote, det.match_rule = _granularity_of(
         doc_text, code_hosts, declared, kinds, meta
     )
+    det.disclosure_source = _locate_quote_source(doc_chunks, det.disclosure_quote)
 
-    if det.scan_errors > 0 or (findings and not code_hosts):
+    has_hostless_finding = any(f.host is None for f in findings)
+    if det.scan_errors > 0 or has_hostless_finding or bool(det.static_limitations_hit):
         verdict = "unknown-incomplete"
     elif not findings:
-        verdict = "unknown-incomplete" if det.static_limitations_hit else "no-egress"
+        verdict = "no-egress"
     elif not undeclared:
         verdict = "declared-explicit" if disclosed_use else "declared-mention"
     else:

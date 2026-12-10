@@ -68,6 +68,7 @@ dsh-skill-link-sentinel [root]
   --max-requests N             短链总请求预算（默认 60）
   --per-host N                 单主机请求预算（默认 4）
   --audit-egress               开启静态外发与披露核验（默认关闭）
+  --strict / --strict-egress   严格模式（vendored 升 warn 退 2；declared-mention 退 1）
   --l2-hosts PATH              合并外挂联盟主机表（只增不减；坏文件退 3）
   --exempt-file PATH           合并外挂豁免表（只增不减；坏文件退 3）
   --self-exclude               跳过扫描器自身目录
@@ -83,11 +84,11 @@ dsh-skill-link-sentinel [root]
 | **2** | 至少一条链接发现达到 `--fail-on` 闸门（默认 `warn`；`--fail-on low` 时 `note` 也退 2） |
 | **3** | 审计未完成（不是通过）：文件不可读/超 2MB、命中 2 万文件上限、坏配置表、在线短链未解析/耗尽预算，或 `unknown-incomplete` |
 
-**`--fail-on` 只约束链接发现，不约束外发审计**：仓库可以 `summary.findings=0` 但因 `undeclared-egress` 退 1。`declared-mention` 退 0，并在 stderr 打印一条 GitHub Actions `::warning::`。
+**`--fail-on` 只约束链接发现，不约束外发审计**：仓库可以 `summary.findings=0` 但因 `undeclared-egress` 退 1。`declared-mention` 默认退 0 并在 stderr 打印一条 GitHub Actions `::warning::`（传 `--strict-egress` 或 `--strict` 时退 1）；未被引用的 `vendored` 链接默认封顶 `note` 退 1（传 `--strict` 时升 `warn` 退 2）。
 
 ## 严重度与计数口径
 
-- 链接证据分级：强返佣参数（`aff_id`/`affid`/`tag`/`partner_id` 等）或 L2 联盟短链（`amzn.to`/`rstyle.me` 等）为 Grade A / HIGH / `block`；上下文参数（`ref`/`spm`/`partner`）仅在同现强证据或值命中时升为 Grade B；`utm_*`/`gclid`/`fbclid` 只进 `metrics.deterministic.attribution_param_count`，不产 finding。
+- 链接证据分级：强返佣参数（`aff_id`/`affid`/`partner_id` 等，或 Amazon 域名/`foo-20` 形态下的 `tag`）或 L2 联盟短链（`amzn.to`/`rstyle.me` 等）为 Grade A / HIGH / `block`；普通站点的 `?tag=python`/`?subid=123`/`?camp=` 与 `ref`/`spm`/`partner` 归入上下文参数，仅在同现强证据或值命中时升为 Grade B；`utm_*`/`gclid`/`fbclid`/`mc_cid` 只进 `metrics.deterministic.attribution_param_count`，不产 finding。
 - 可执行 shell 围栏内的 URL 分两档：含 L2 主机或强返佣参数记 `code_block_monetised_exec`（Grade B / HIGH / `warn`，默认阻断）；普通安装命令（`pip install -i`、`git clone`）记 `code_block_exec`（Grade C / MEDIUM / `note`，默认退 1，`--fail-on low` 退 2）。
 - 处置一律由 `scanner/rules.py` 的 `Grade × Severity` 矩阵决定，tier 不得绕过矩阵；离线扫描同一目录树两次，JSON 报告 SHA-256 逐字节一致。
 - `--audit-egress` 五态结论（未传该参数时 JSON 中 `"egress": null`）：
@@ -96,13 +97,13 @@ dsh-skill-link-sentinel [root]
 | --- | --- | --- |
 | `no-egress` | 未发现本地读取与网络 sink 配对 | `0` |
 | `declared-explicit` | 所有外发主机均在文档同句/同行/3 行内配对出境动词 | `0` |
-| `declared-mention` | 文档点名了主机（或父域/通配符），但未写明用途 | `0`（stderr 警告） |
-| `undeclared-egress` | 代码连接的主机未在文档出现 | `1` |
-| `unknown-incomplete` | 读取失败、超文件上限、无主机 finding，或存在被调用但无法归因的客户端别名 | `3` |
+| `declared-mention` | 权威文档点名了主机（或父域/通配符），但未配对出境用途动词 | `0`（stderr 警告；`--strict-egress` 退 `1`） |
+| `undeclared-egress` | 代码连接的主机未在权威文档出现 | `1` |
+| `unknown-incomplete` | 读取失败/超 2MB、超文件上限、存在无主机 finding，或存在被调用客户端别名 | `3` |
 
 ## 已知边界
 
-- 默认完全离线；仅 `--resolve-shortlinks` 联网，逐跳做 SSRF 预检（拦截私网、回环、`169.254.169.254` 及非 80/443/8080/8443 端口）。
+- 默认完全离线，遍历默认跳过 `.git`/`node_modules`/`__pycache__`/`.venv` 并拒绝越界符号链接；仅 `--resolve-shortlinks` 联网，逐跳校验全部 DNS 记录并做 IP 直连绑定防 SSRF/DNS 重绑定（逐跳扣减请求预算）。
 - 外发审计仅扫字面量 sink（清单由 `scanner/egress_probe.py` 派生到 `SKILL.md` 并由单测双向校验），不做类型推断；对 `client = requests.Session()` 这类已调用别名降级为 `unknown-incomplete` 退 3，不覆盖 `getattr`/`exec`/动态拼接域名/原生二进制。
 - `data/exemptions.json` 内置 W3C/schema/MDN 与 RFC 2606 占位域，命中项记录在 `excluded_exempt` 与报告同目录 `<report>.exemptions.json`（由 `exemptions_sha` 绑定）。
 - 148 仓普查复核、I1 声明 lint、性能实测与仓主通知台账见 [docs/census-and-benchmarks.md](docs/census-and-benchmarks.md)、[docs/declaration-lint.md](docs/declaration-lint.md) 与 [docs/notifications.md](docs/notifications.md)。

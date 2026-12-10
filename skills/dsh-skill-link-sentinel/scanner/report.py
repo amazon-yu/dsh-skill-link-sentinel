@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
+from . import __version__
 from .egress import EgressResult, egress_findings_to_dict, severity_for
 from .rules import sort_findings
 from .models import DISPOSITION_RANK, Disposition, Finding, Grade, Metrics
@@ -183,9 +185,10 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
             "reproducible — a rerun can differ because live link targets and redirects change"
         )
 
+    lv = verdict_of(ordered, metrics, fail_on=fail_on)
     report = {
         "tool": "dsh-skill-link-sentinel",
-        "version": "1.0.0",
+        "version": __version__,
         "network_enabled": network_enabled,
         # verdict_scope: what the verdict is entitled to claim. An offline
         # scan can only judge the offline verdict — egress unknown-incomplete
@@ -198,9 +201,9 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         # whole. Offline runs are byte-for-byte reproducible (tests pin
         # this); network-assisted runs are not, and say so at the top level.
         "provisional": network_enabled,
-        "verdict": overall_verdict(verdict_of(ordered, metrics, fail_on=fail_on),
-                                   egress.verdict if egress else None),
+        "verdict": overall_verdict(lv, egress.verdict if egress else None),
         "summary": {
+            "link_verdict": lv,
             "findings": len(ordered),
             "by_grade": findings_by_grade(ordered),
             "by_disposition": findings_by_disposition(ordered),
@@ -305,6 +308,7 @@ def _egress_block(egress: Optional[EgressResult]) -> Optional[Dict[str, object]]
     # host naming), never an empty cell.
     out["metrics"]["granularity"] = m.granularity
     out["metrics"]["disclosure_quote"] = m.disclosure_quote
+    out["metrics"]["disclosure_source"] = m.disclosure_source
     out["metrics"]["match_rule"] = m.match_rule
     try:
         out["severity"] = severity_for(egress.verdict, m.granularity)
@@ -338,9 +342,80 @@ def emit_report(findings: List[Finding], metrics: Metrics, out: Optional[str] = 
     return text
 
 
+def _looks_like_sentinel_report(path: Path) -> bool:
+    try:
+        if path.stat().st_size > 16 * 1024 * 1024:
+            return False
+        head = path.read_text(encoding="utf-8", errors="replace")[:512]
+    except OSError:
+        return False
+    return '"tool"' in head and "dsh-skill-link-sentinel" in head
+
+
+def _sidecar_matches_report(report_path: Path, sidecar_path: Path) -> bool:
+    """True only when an existing sidecar is cryptographically bound to our report."""
+    try:
+        if sidecar_path.stat().st_size > 16 * 1024 * 1024:
+            return False
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        details = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        expected = report.get("exemptions_sha") if isinstance(report, dict) else None
+        if not isinstance(expected, str):
+            return False
+        canon = json.dumps(details, ensure_ascii=False, indent=2, sort_keys=True)
+        return hashlib.sha256(canon.encode("utf-8")).hexdigest() == expected
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def validate_json_out(out: Optional[str], root: Optional[Path] = None) -> Optional[str]:
+    """Return an error string if ``out`` is unsafe or unwritable, else None."""
+    if not out:
+        return None
+    try:
+        out_p = Path(out).expanduser()
+        parent = out_p.parent if str(out_p.parent) != "" else Path(".")
+        if not parent.exists():
+            return f"cannot write JSON report to {out}: parent directory does not exist"
+        if not parent.is_dir():
+            return f"cannot write JSON report to {out}: parent path is not a directory"
+        if out_p.exists() and out_p.is_dir():
+            return f"cannot write JSON report to {out}: target path is a directory"
+        sidecar_p = out_p.with_name(f"{out_p.stem}.exemptions.json")
+        if sidecar_p.exists() and sidecar_p.is_dir():
+            return f"cannot write exemptions sidecar {sidecar_p}: target path is a directory"
+        if out_p.is_symlink() or sidecar_p.is_symlink():
+            return f"refusing to write through a symlink report path: {out}"
+        if root is not None and root.exists():
+            real_root = root.resolve()
+            lexical_out = Path(os.path.abspath(out_p))
+            lexical_sidecar = Path(os.path.abspath(sidecar_p))
+            real_out = out_p.resolve()
+            real_sidecar = sidecar_p.resolve()
+            out_lexically_inside = lexical_out == real_root or real_root in lexical_out.parents
+            sidecar_lexically_inside = lexical_sidecar == real_root or real_root in lexical_sidecar.parents
+            if out_lexically_inside and real_out != real_root and real_root not in real_out.parents:
+                return f"refusing report path that escapes scan root through a symlink: {out}"
+            if sidecar_lexically_inside and real_sidecar != real_root and real_root not in real_sidecar.parents:
+                return f"refusing exemptions sidecar path that escapes scan root through a symlink: {sidecar_p}"
+            if real_out == real_root:
+                return f"cannot write JSON report to {out}: points to scan root"
+            if real_root in real_out.parents and out_p.exists():
+                if not _looks_like_sentinel_report(out_p):
+                    return f"refusing to overwrite existing repository file: {out}"
+            if sidecar_p.exists() and not _sidecar_matches_report(out_p, sidecar_p):
+                return f"refusing to overwrite existing exemptions sidecar: {sidecar_p}"
+        elif sidecar_p.exists() and not _sidecar_matches_report(out_p, sidecar_p):
+            return f"refusing to overwrite existing exemptions sidecar: {sidecar_p}"
+    except (OSError, RuntimeError, ValueError) as exc:
+        return f"invalid JSON report path {out}: {exc}"
+    return None
+
+
 def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error: bool = False,
                   egress: Optional[EgressResult] = None,
-                  online_unresolved: bool = False) -> int:
+                  online_unresolved: bool = False,
+                  strict_egress: bool = False) -> int:
     egress_scan_error = (
         egress is not None
         and getattr(getattr(egress, "metrics", None), "scan_errors", 0) > 0
@@ -362,4 +437,6 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
         if promotion is not None:
             # Monotone join: an egress promotion raises the floor, never lowers it.
             worst = max(worst, promotion[1])
+        elif strict_egress and egress.verdict == "declared-mention":
+            worst = max(worst, EXIT_FINDINGS)
     return worst

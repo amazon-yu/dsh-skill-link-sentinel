@@ -144,13 +144,16 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
         elif ev == "unknown-incomplete":
             errs = egress.get("metrics", {}).get("scan_errors", 0)
             aliases = egress.get("metrics", {}).get("static_limitations_hit") or []
-            if aliases:
+            if errs > 0:
+                body = (f"egress audit incomplete ({errs} unreadable or oversize file(s), "
+                        f"or walk cap hit) — fix read access and rerun; this is not a clean bill")
+            elif aliases:
                 body = ("egress audit incomplete: client alias(es) "
                         f"{', '.join(aliases)} were called, but alias method calls "
                         f"are not attributed to a client type — read those call sites")
             else:
-                body = (f"egress audit incomplete ({errs} unreadable source(s)) — "
-                        f"fix read access and rerun; this is not a clean bill")
+                body = ("egress audit incomplete: at least one outbound sink has a dynamic "
+                        "or unattributed host — inspect the flagged call site(s); this is not a clean bill")
         else:
             undeclared = ", ".join(egress.get("metrics", {}).get("undeclared_hosts", [])) or "unknown"
             body = (f"code reads local data and sends it to {undeclared}, "

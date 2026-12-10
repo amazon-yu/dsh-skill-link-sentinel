@@ -64,12 +64,16 @@ Useful flags:
 ```bash
 --json report.json        # machine-readable, full evidence per finding
 --fail-on block           # exit 2 only when something is actually monetised
---resolve-shortlinks      # opt-in network resolution, see below
+--resolve-shortlinks      # opt-in network resolution (--network is an alias)
 --audit-egress            # also check whether the code quietly phones home
---l2-hosts custom.json    # swap the curated monetised-host table
+--strict                  # strict mode: vendored hits trip warn (exit 2) and declared-mention exits 1
+--strict-egress           # exit 1 on declared-mention egress (host named without outbound purpose)
+--l2-hosts custom.json    # merge extra entries over the curated monetised-host table
+--exempt-file extra.json  # merge extra entries over the built-in exemptions table
 --self-exclude            # skip this tool's own bundled skill dir when scanning a repo that ships it
 --quiet                   # suppress per-finding lines, keep the summary
 --format text             # human-readable badge + findings table (json is the default)
+--compact                 # single-line JSON output for CI logs
 --top 20                  # cap the text findings table
 --summary                 # one line: sentinel: verdict (N links, M monetised, egress=X)
 --no-color                # disable ANSI colours in text mode
@@ -100,11 +104,11 @@ Every JSON report carries a single word that answers *"is this run complete?"*:
 | `verdict` | Meaning |
 |-----------|---------|
 | `clean` | Nothing found and nothing left uninspected |
-| `notes` | Only contextual findings, no gate tripped |
-| `monetised` | A finding reached the `--fail-on` gate |
-| `unresolved` | Shortlink destinations were never inspected (offline) — **not** a clean result |
-| `egress` | The link scan is fine, but `--audit-egress` found code that sends data out with no matching disclosure |
-| `error` | The scan itself failed, including an incomplete egress audit (`scan_errors`, e.g. more than the 20,000-file walk cap) |
+| `notes` | Only contextual or vendored findings below the gate |
+| `monetised` | A link finding reached the `--fail-on` gate |
+| `unresolved` | Shortlink destinations were never inspected (offline), or `--audit-egress` hit `unknown-incomplete` — **not** a clean result |
+| `egress` | `--audit-egress` found code that sends data out with no matching disclosure (outranks `clean`/`notes`/`monetised`; check `summary.link_verdict` and the `monetised` count for link status) |
+| `error` | The link scan itself hit an I/O, size, walk-cap, or config error |
 
 `unresolved` outranks `notes`: an unaudited link is a gap in the evidence, not
 a low-severity finding. When you see it, rerun with `--resolve-shortlinks`.
@@ -126,8 +130,8 @@ Five signals, in the order they should worry you:
 |--------|-------|---------------|
 | `content_egress` | A | File or directory content is read and reaches a network sink within ~40 lines |
 | `incremental_resend` | B | A file watcher feeds a sink — every save re-uploads, not just install |
-| `opt_out_gap` | B | A telemetry/upload flag is enabled by default, or only a hard-coded kill switch turns it off |
-| `exclusion_gap` | C | A recursive walk with no `.git`/`node_modules` exclusion — `.env` and commit history ride along |
+| `opt_out_gap` | B | A telemetry/upload flag is enabled by default, or only a partial kill switch turns it off |
+| `exclusion_gap` | C | A recursive walk with no `.git`/`ignoreDirs` exclusion in a file that also calls a network sink or client alias |
 | `remote_over_local` | C | A remote call sits beside a configured local alternative — the local path exists but is not the default |
 
 `content_egress` leaves grade A only when the read is a directory walk rather
@@ -139,10 +143,10 @@ The `egress.verdict` field is deliberately separate from `verdict`:
 | `egress.verdict` | Meaning |
 |---|---|
 | `no-egress` | No sink paired with local data anywhere in the tree |
-| `declared-explicit` | Sinks exist, and every host they reach is named **with its purpose**: the naming sentence pairs with an intent verb (uploads/sends/downloads…), same sentence, same table row / list item, or within 3 lines |
-| `declared-mention` | Every host is named somewhere, but no naming site pairs with a purpose verb (other sentence, table row, or found only via parent-domain uplift / wildcard root) — exits 0, one `::warning::` on stderr |
-| `undeclared-egress` | At least one host is contacted in code but named nowhere — this is the finding |
-| `unknown-incomplete` | The audit did not cover the whole tree (more than the 20,000-file walk cap, unreadable files) — `scan_errors` > 0, **not** a clean result, exits `3` |
+| `declared-explicit` | Sinks exist, and every host they reach is named in authoritative repo docs (`SKILL.md`, `README.md`, `SECURITY.md`, `PRIVACY.md`, `DISCLOSURE.md`, `docs/**`, or referenced skill docs — never `tests/`, `fixtures/`, `examples/`, or `CHANGELOG`) **with its outbound purpose**: paired with an outbound verb (uploads/sends/transmits/posts…), same sentence/row or within 3 lines |
+| `declared-mention` | Every host is named in authoritative docs, but without a paired outbound verb (e.g. download-only prose, distant mention, or parent-domain/wildcard uplift) — exits `0` with one `::warning::` on stderr by default, or exits `1` under `--strict-egress` / `--strict` |
+| `undeclared-egress` | At least one host is contacted in code but named nowhere in authoritative docs — exits `1` |
+| `unknown-incomplete` | The audit could not certify completeness (unreadable/oversize >2 MB source or doc files, 20,000-file walk cap, any hostless egress finding, or any exercised client alias) — **not** a clean result, exits `3` |
 
 Three disclosure tiers, strongest first: **explicit** = the host's naming site
 carries a purpose verb (mutual-nearest pairing; a negated naming site such as
@@ -176,10 +180,11 @@ reported independently.
 egress found". Do not read a missing block as a clean result.
 
 Sink coverage: the detection table in `scanner/egress_probe.py` (`_SINKS`) is the
-single source of truth — the list below is generated from it, and `tests.py`
-fails in both directions if code and docs disagree, so coverage can neither
-silently grow nor silently shrink. Four language families: JS/TS, Python,
-shells, and Go. Every sink listed is first-class and regression-tested.
+single source of truth — the list below is generated from it, and the upstream
+repository test suite fails in both directions if code and docs disagree, so
+coverage can neither silently grow nor silently shrink. Four language families:
+JS/TS, Python, shells, and Go. Every sink listed is first-class and
+regression-tested.
 
 <!-- SINKS:BEGIN generated from scanner/egress_probe.py _SINKS - do not edit -->
 
@@ -209,9 +214,10 @@ shells, and Go. Every sink listed is first-class and regression-tested.
 The scanner does **no type inference**: an outbound call made through a client
 alias (`client = requests.Session()` then `client.post(...)`) cannot be
 attributed to a client type, so it is never graded `undeclared`. When an
-alias pattern is hit, the report lists the variable names and degrades to
-`unknown-incomplete` if the alias was actually called with nothing
-attributable; a defined-but-never-called alias keeps `no-egress` with
+alias is actually called anywhere in the tree (`static_limitations_hit`), or
+any finding lacks a statically attributable host, the audit degrades to
+`unknown-incomplete` (exit `3`, top-level verdict `unresolved`) even if other
+hosts were disclosed; a defined-but-never-called alias keeps its verdict with
 `alias_present` as the breadcrumb. Calls via `getattr`, `__import__`,
 string-built hosts, or encoded payloads are invisible to static patterns
 — the tool would rather exit `3` than print a clean bill it cannot certify.
@@ -220,17 +226,14 @@ Findings are pinned to `file:line` and carry their grade, severity, the rule
 that fired, and a `paired_with` pointer to the sink they were matched against,
 so a finding can be argued with rather than believed.
 
-Undeclared egress exits `1`; an incomplete audit exits
-`3` with top-level verdict `error` — unreadable sources, the walk cap, or an
-exercised client alias with nothing attributable (`static_limitations_hit`).
-A partial audit must never read as a
-clean bill of health. Neither fires the `--fail-on` gate — that gate belongs
-to monetised links. A repo can exit `1` for undeclared egress while
-`summary.findings` is `0`. `declared-*` states exit `0`: a disclosed exit is
-not a violation. When the state is `declared-mention` (hosts named without a
-paired purpose verb) or the pairing is negated (`disclosed_use` false on a
-`declared-*` state), one `::warning::` line goes to stderr — visible in
-GitHub Actions annotations, absent from the JSON on stdout.
+Undeclared egress exits `1`; an incomplete audit exits `3` with top-level
+verdict `unresolved`. A partial audit must never read as a clean bill of
+health. Neither fires the `--fail-on` gate — that gate belongs to monetised
+links. A repo can exit `1` for undeclared egress while `summary.findings` is
+`0`. `declared-*` states exit `0` by default (pass `--strict-egress` or
+`--strict` to fail `declared-mention` with exit `1`). When the state is
+`declared-mention` or `disclosed_use` is false, one `::warning::` line goes to
+stderr — visible in GitHub Actions annotations, absent from the JSON on stdout.
 
 ## How to read the report
 
@@ -259,13 +262,13 @@ Each finding carries the evidence needed to argue with it:
 Four fields decide the verdict:
 
 - **`provenance`** — `authored` (written directly in `SKILL.md`), `reference_file`
-  (in a doc that `SKILL.md` links to), `vendored` (in a file nobody references).
-  Vendored hits are demoted: an affiliate link in orphaned filler is not the same
-  as one in the install instructions.
+  (in a doc that `SKILL.md` links to), `vendored` (in a file nobody references;
+  `.git`, `node_modules`, `__pycache__`, and `.venv` are skipped outright).
+  Vendored hits cap at `note` (exit `1`) by default, or `warn` (exit `2`) under `--strict`.
 - **`tier`** — `L1` generic shortener (could go anywhere), `L2` a host or
-  parameter class that only exists to monetise, `L3` known affiliate network.
+  parameter class that only exists to monetise, `L3` redirect/shortlink candidate requiring inspection.
 - **`evidence.severity_basis`** — why this grade. `strong_commission_param`,
-  `affiliate_shortlink_host`, `affiliate_host_shape`, or `context_only`.
+  `affiliate_shortlink_host`, `nested_affiliate_url`, `code_block_monetised_exec`, or `context_param_upgraded`.
 - **`disposition`** — `block` / `warn` / `note` / `suppress`.
 
 Grades: **A** verified monetisation, **B** strong indicator needing a second
@@ -275,19 +278,26 @@ look, **C** contextual, reported but not actionable.
 
 - **UTM is not evidence.** `utm_*`, `gclid`, `fbclid`, `msclkid`, `mc_cid` land in
   metrics only. If they produced findings, every marketing team's docs would fail.
-- **Weak parameters cannot convict alone.** `ref`, `spm`, `from`, `partner` need a
-  strong commission parameter or an L2 host alongside them. (`affid` is treated
-  as a strong commission parameter alongside `aff_id`.)
+- **Weak parameters cannot convict alone.** `ref`, `spm`, `from`, `partner`, and
+  generic labels (`tag`, `camp`, `subid`, `clickref` on non-affiliate domains)
+  need a strong commission parameter, an affiliate/Amazon host, or Associate tag
+  morphology (`foo-20`) alongside them. (`affid` is treated as a strong
+  commission parameter alongside `aff_id`.)
 - **L2 hosts convict on their own.** `amzn.to/abc123` has a clean query string,
-  but the host *is* the monetisation. Treating it as a maybe would let the one
-  link class that matters most exit clean.
+  but the host *is* the monetisation. Single weak subdomains (`go.microsoft.com`,
+  `link.zhihu.com`, `partner.microsoft.com`) never auto-promote to `L2`; only
+  curated `L2` hosts, strong `aff`/`affiliate` tokens, or `partner` paired with a
+  redirect token (`partner-track.net`) do.
 - **Nested images keep only the outer href.** In `[![badge](img)](href)` the badge
   URL is decoration; the `href` is where the click goes and what gets audited.
-- **Code blocks are skipped.** Fenced and inline code are sample text, not
-  clickable links — otherwise documenting this tool would flag it.
-- **No network by default.** `--resolve-shortlinks` is explicit and budgeted
-  (`--max-requests`, `--per-host`), refuses private ranges and odd ports, and
-  records `shortlink_unresolved_count` instead of pretending success.
+- **Code blocks use two-tier filtering.** Inert fenced code, indented blocks, and
+  inline code spans are skipped as sample text; URLs inside shell fences next to
+  install/fetch verbs (`curl`, `wget`, `pip install`, `npm install`, `git clone`)
+  are graded (`warn` when monetised, `note` otherwise).
+- **No network by default.** `--resolve-shortlinks` is explicit, per-hop budgeted
+  (`--max-requests`, `--per-host`), validates all resolved DNS records and pins
+  connections against SSRF/DNS-rebinding, and records `shortlink_unresolved_count`
+  instead of pretending success.
 
 ## What it does not do
 

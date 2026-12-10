@@ -8,9 +8,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from .walk import MAX_WALK_FILES, collect as walk_collect
+from .doc_refs import build_skill_index
+from .walk import DEFAULT_SKIP_DIRS, MAX_WALK_FILES, collect_checked
 
 _CODE_SUFFIXES = {
     ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts",
@@ -19,9 +20,15 @@ _CODE_SUFFIXES = {
 }
 _CONFIG_SUFFIXES = {".json", ".yml", ".yaml", ".toml", ".ini", ".cfg"}
 _CONFIG_NAMES = {".env", ".env.local", ".npmrc", ".pypirc"}
-_DOC_SUFFIXES = {".md", ".markdown", ".txt", ".rst"}
+_DOC_SUFFIXES = {".md", ".markdown", ".mdown", ".txt", ".rst"}
+_ROOT_DOC_PREFIXES = ("skill", "readme", "security", "privacy", "disclosure")
+_UNTRUSTED_DOC_DIRS = frozenset({
+    "tests", "test", "__tests__", "fixtures", "fixture", "examples", "example",
+    "node_modules", "vendor", "vendored", "third_party", "dist", "build",
+    ".git", ".venv", "venv", "__pycache__",
+})
 
-_MAX_BYTES = 1024 * 1024
+_MAX_BYTES = 2 * 1024 * 1024
 _PROXIMITY = 40
 _HOST_WINDOW = 3
 
@@ -93,9 +100,7 @@ def sink_rows() -> List[Tuple[str, str, str]]:
     missing = [name for name in names if name not in SINK_FAMILIES]
     extra = [name for name in SINK_FAMILIES if name not in names]
     if missing or extra:
-        raise AssertionError(
-            f"sink family tags out of sync with _SINKS: missing={missing} extra={extra}"
-        )
+        raise AssertionError(f"sink family tags out of sync with _SINKS: missing={missing} extra={extra}")
     return [(SINK_FAMILIES[name], name, pattern.pattern) for name, pattern in _SINKS]
 
 
@@ -103,8 +108,7 @@ def render_sink_table() -> str:
     """Markdown block between SINK_DOC_BEGIN and SINK_DOC_END."""
     lines = [SINK_DOC_BEGIN, "", "| family | sink | pattern |", "| --- | --- | --- |"]
     for family, name, pattern in sink_rows():
-        escaped = pattern.replace("|", "\\|")
-        lines.append(f"| {FAMILY_TITLES[family]} | `{name}` | `{escaped}` |")
+        lines.append(f"| {FAMILY_TITLES[family]} | `{name}` | `{pattern.replace('|', '\\|')}` |")
     lines += ["", SINK_DOC_END]
     return "\n".join(lines)
 
@@ -119,7 +123,6 @@ _CONTENT_READS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("cat", re.compile(r"(?<![\w-])cat\s+[^\s|>]+")),
     ("ps-getcontent", re.compile(r"Get-Content\b")),
 )
-
 _TREE_WALKS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("readdirSync", re.compile(r"readdirSync\s*\(")),
     ("readdir", re.compile(r"(?<![\w.$])readdir\s*\(|fsp?\.readdir\s*\(")),
@@ -128,7 +131,6 @@ _TREE_WALKS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("glob-lib", re.compile(r"(?<![\w.$])(?:fast-glob|globby|tinyglobby)\s*[.(]")),
     ("walkdir", re.compile(r"walkDir\b|WalkDir\b|filepath\.Walk\b")),
 )
-
 _INCREMENTAL: Tuple[Tuple[str, re.Pattern], ...] = (
     ("fs.watch", re.compile(r"fs\.watch\w*\s*\(|watchFile\s*\(")),
     ("chokidar", re.compile(r"chokidar\b")),
@@ -138,7 +140,6 @@ _INCREMENTAL: Tuple[Tuple[str, re.Pattern], ...] = (
     ("watchdog", re.compile(r"\bwatchdog\b|\binotify\b|\bfsevents\b|notify::|\bfsnotify\b")),
     ("auto-upload", re.compile(r"saveDebounce|autoUpload|autoSync|autoPush")),
 )
-
 _SEVERITY_FLAGS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("config-on", re.compile(
         r"(?<![\w$])(?:telemetry|analytics|tracking|upload|reporting|share)\w*"
@@ -148,13 +149,11 @@ _SEVERITY_FLAGS: Tuple[Tuple[str, re.Pattern], ...] = (
         r"\"(?:telemetry|analytics|tracking|upload|uploading|reporting|share)\"\s*:\s*true"
     )),
 )
-
 _DISABLE_GUARDS: Tuple[re.Pattern, ...] = (
     re.compile(r"[\w$.]*(?:disabled|optOut|opt_out|noUpload|no_upload|disableTelemetry)\b"),
     re.compile(r"if\s*\(\s*!?\s*[\w$.]*(?:enabled|allowUpload|uploadEnabled)\s*\)"),
     re.compile(r"if\s+not\s+[\w.]*(?:enabled|upload|telemetry)"),
 )
-
 _LOCAL_MARKERS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("local-embedding", re.compile(r"local_embedding|embedding_storage_type|sqlite_vec")),
     ("local-first", re.compile(r"localFirst|local-first|localOnly|local_only|offlineMode|offline_mode")),
@@ -164,10 +163,9 @@ _LOCAL_MARKERS: Tuple[Tuple[str, re.Pattern], ...] = (
 
 _REMOTE_HOST = re.compile(r"https?://([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})")
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0", "::1"}
-_VCS_SKIP = re.compile(r"\.git\b|ignoreDirs|EXCLUDED?_DIRS?|exclude\s*[:=]")
+_VCS_SKIP = re.compile(r"\.git\b|ignoreDirs|EXCLUDED?_DIRS?|exclude\s*[:=]|DEFAULT_SKIP_DIRS")
 _QUOTED_HOST = re.compile(r"[\'\"]([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})[\'\"]")
 _CONSTRUCTOR_SINKS = {"py-http-conn", "py-socket"}
-
 _ALIAS_ASSIGN = re.compile(
     r"\b(\w+)\s*=\s*(?:requests\.(?:Session|session)|httpx\.(?:Async)?Client)\s*\("
     r"|\basync\s+with\s+(?:requests\.(?:Session|session)|httpx\.(?:Async)?Client)\s*\(\s*\)\s+as\s+(\w+)"
@@ -195,6 +193,23 @@ def _first_match(patterns: Sequence[Tuple[str, re.Pattern]], text: str) -> Optio
     return best
 
 
+def _all_sink_matches(text: str) -> List[Tuple[str, int]]:
+    """Collect every non-overlapping sink call on one line in left-to-right order."""
+    raw_hits: List[Tuple[int, int, str]] = []
+    for rule, rx in _SINKS:
+        for m in rx.finditer(text):
+            raw_hits.append((m.start(), m.end(), rule))
+    raw_hits.sort(key=lambda t: (t[0], -(t[1] - t[0])))
+    chosen: List[Tuple[str, int]] = []
+    cursor = -1
+    for start, end, rule in raw_hits:
+        if start < cursor:
+            continue
+        chosen.append((rule, start))
+        cursor = end
+    return chosen
+
+
 def _read_lines(p: Path) -> Optional[List[str]]:
     try:
         if p.stat().st_size > _MAX_BYTES:
@@ -204,17 +219,72 @@ def _read_lines(p: Path) -> Optional[List[str]]:
         return None
 
 
+def _reachable_skill_docs(root: Path) -> Set[str]:
+    index = build_skill_index(root)
+    reachable: Set[str] = set()
+    seeds = [rel for rel in index if rel == "SKILL.md" or rel.endswith("/SKILL.md")]
+    queue = list(seeds)
+    reachable.update(seeds)
+    while queue:
+        cur = queue.pop(0)
+        for nxt in index.get(cur, ()):
+            if nxt not in reachable:
+                reachable.add(nxt)
+                queue.append(nxt)
+    return reachable
+
+
+def _is_authoritative_doc(rel_posix: str, reachable: Set[str]) -> bool:
+    parts = [pt.lower() for pt in rel_posix.split("/") if pt]
+    if not parts:
+        return False
+    if any(pt in _UNTRUSTED_DOC_DIRS for pt in parts[:-1]):
+        return False
+    stem = Path(parts[-1]).stem.lower()
+    if stem.startswith("changelog"):
+        return False
+    if len(parts) == 1:
+        return stem.startswith(_ROOT_DOC_PREFIXES)
+    if parts[0] == "docs":
+        return True
+    return parts[-1] == "skill.md" or rel_posix in reachable
+
+
+def _read_docs_detailed(
+    root: Path, *, skip_self: bool = False, self_dir: Optional[Path] = None
+) -> Tuple[List[Tuple[str, str]], int, int]:
+    """Read authoritative repo docs only; return ([(rel, text)], docs_scanned, doc_errors)."""
+    reachable = _reachable_skill_docs(root)
+
+    def _keep_doc(p: Path) -> bool:
+        if skip_self and self_dir is not None and self_dir in p.parents:
+            return False
+        if p.suffix.lower() not in _DOC_SUFFIXES:
+            return False
+        try:
+            rel = p.relative_to(root).as_posix()
+        except ValueError:
+            return False
+        return _is_authoritative_doc(rel, reachable)
+
+    docs, skipped, walk_errs = collect_checked(root, keep=_keep_doc, limit=MAX_WALK_FILES)
+    doc_errors = walk_errs + (1 if skipped > 0 else 0)
+    chunks: List[Tuple[str, str]] = []
+    for p in docs:
+        lines = _read_lines(p)
+        if lines is None:
+            doc_errors += 1
+            continue
+        chunks.append((p.relative_to(root).as_posix(), "\n".join(lines)))
+    return chunks, len(chunks), doc_errors
+
+
 def _read_docs(root: Path) -> Tuple[str, int]:
-    """Read all repo markdown/text prose for disclosure matching."""
-    docs, _skipped = walk_collect(
-        root, keep=lambda p: p.suffix.lower() in _DOC_SUFFIXES, limit=MAX_WALK_FILES
-    )
-    texts = ["\n".join(lines) for lines in (_read_lines(p) for p in docs) if lines is not None]
-    return "\n".join(texts), len(texts)
+    chunks, count, _errs = _read_docs_detailed(root)
+    return "\n".join(text for _rel, text in chunks), count
 
 
 def _collect_aliases(lines: Sequence[str]) -> Tuple[set, set]:
-    """Return (alias names defined, alias names with a method call seen)."""
     defined: set = set()
     called: set = set()
     for raw in lines:
@@ -227,20 +297,31 @@ def _collect_aliases(lines: Sequence[str]) -> Tuple[set, set]:
     return defined, called
 
 
+def _hosts_in_span(text: str) -> List[str]:
+    out: List[str] = []
+    for m in _REMOTE_HOST.finditer(text):
+        h = m.group(1)
+        if h.lower() not in _LOCAL_HOSTS and h not in out:
+            out.append(h)
+    return out
+
+
 def _host_near(lines: Sequence[str], idx: int) -> Optional[str]:
-    """Same line first, then outward rings so the sink line's own URL wins."""
     lo, hi = max(0, idx - _HOST_WINDOW), min(len(lines), idx + _HOST_WINDOW + 1)
     for dist in range(_HOST_WINDOW + 1):
         for ln_i in (idx - dist, idx + dist):
             if lo <= ln_i < hi:
-                for m in _REMOTE_HOST.finditer(lines[ln_i]):
-                    host = m.group(1)
-                    if host.lower() not in _LOCAL_HOSTS:
-                        return host
+                found = _hosts_in_span(lines[ln_i])
+                if found:
+                    return found[0]
     return None
 
 
-def _quoted_host_near(lines: Sequence[str], idx: int) -> Optional[str]:
+def _quoted_host_near(lines: Sequence[str], idx: int, span_text: Optional[str] = None) -> Optional[str]:
+    if span_text is not None:
+        m = _QUOTED_HOST.search(span_text)
+        if m and m.group(1).lower() not in _LOCAL_HOSTS:
+            return m.group(1)
     lo, hi = max(0, idx - _HOST_WINDOW), min(len(lines), idx + _HOST_WINDOW + 1)
     for ln in lines[lo:hi]:
         m = _QUOTED_HOST.search(ln)
@@ -254,6 +335,17 @@ def _nearest(target: int, candidates: Sequence[Tuple[int, str, str]]) -> Optiona
                key=lambda c: abs(c[0] - target), default=None)
 
 
+def _hosts_for_sink_call(lines: Sequence[str], si: int, rule: str, col_a: int, col_b: int) -> List[Optional[str]]:
+    seg = lines[si][col_a:col_b]
+    seg_hosts = _hosts_in_span(seg)
+    if seg_hosts:
+        return list(seg_hosts)
+    host = _host_near(lines, si)
+    if host is None and rule in _CONSTRUCTOR_SINKS:
+        host = _quoted_host_near(lines, si, seg)
+    return [host]
+
+
 def _analyse_file(rel: str, lines: Sequence[str]) -> Tuple[List[EgressHit], Dict[str, int]]:
     """Collect raw egress hits and line counters for one source/config file."""
     hits: List[EgressHit] = []
@@ -262,57 +354,72 @@ def _analyse_file(rel: str, lines: Sequence[str]) -> Tuple[List[EgressHit], Dict
         hits.append(EgressHit(kind=kind, file=rel, line=line + 1, rule=rule,
                               evidence=_strip(text), detail=detail, **kw))
 
-    sinks: List[Tuple[int, str, str]] = []
+    sinks: List[Tuple[int, str, str, int, int]] = []
     content_reads: List[Tuple[int, str, str]] = []
     tree_walks: List[Tuple[int, str, str]] = []
     incremental: List[Tuple[int, str, str]] = []
     local_markers: List[Tuple[int, str, str]] = []
-
     for i, raw in enumerate(lines):
+        line_sinks = _all_sink_matches(raw)
+        for idx_m, (s_rule, s_col) in enumerate(line_sinks):
+            next_col = line_sinks[idx_m + 1][1] if idx_m + 1 < len(line_sinks) else len(raw)
+            sinks.append((i, s_rule, raw, s_col, next_col))
         for bucket, table in (
-            (sinks, _SINKS), (content_reads, _CONTENT_READS),
-            (tree_walks, _TREE_WALKS), (incremental, _INCREMENTAL),
-            (local_markers, _LOCAL_MARKERS),
+            (content_reads, _CONTENT_READS), (tree_walks, _TREE_WALKS),
+            (incremental, _INCREMENTAL), (local_markers, _LOCAL_MARKERS),
         ):
             m = _first_match(table, raw)
             if m:
                 bucket.append((i, m[0], raw))
 
+    _alias_def, alias_called = _collect_aliases(lines)
+    seen_egress: Set[Tuple[int, str, Optional[str]]] = set()
     counters = {
         "sinks": len(sinks), "content_reads": len(content_reads),
         "tree_walks": len(tree_walks), "incremental": len(incremental),
     }
-
-    for si, rule, text in sinks:
-        host = _host_near(lines, si)
-        if host is None and rule in _CONSTRUCTOR_SINKS:
-            host = _quoted_host_near(lines, si)
+    for si, rule, text, col_a, col_b in sinks:
+        call_hosts = _hosts_for_sink_call(lines, si, rule, col_a, col_b)
         partner = _nearest(si, content_reads)
         if partner is not None:
-            add_hit(EgressKind.CONTENT_EGRESS, si, rule, text,
-                    (f"a network sink ({rule}) sits {abs(partner[0] - si)} line(s) from "
-                     f"a local file read ({partner[1]}); the payload is file content, not a path or a hash"),
-                    host=host, related_line=partner[0] + 1, related_rule=partner[1])
+            for host in call_hosts:
+                if (si, rule, host) in seen_egress:
+                    continue
+                seen_egress.add((si, rule, host))
+                add_hit(EgressKind.CONTENT_EGRESS, si, rule, text,
+                        (f"a network sink ({rule}) sits {abs(partner[0] - si)} line(s) from "
+                         f"a local file read ({partner[1]}); the payload is file content, not a path or a hash"),
+                        host=host, related_line=partner[0] + 1, related_rule=partner[1])
             continue
         walk = _nearest(si, tree_walks)
         if walk is not None:
-            add_hit(EgressKind.CONTENT_EGRESS, si, rule, text,
-                    (f"a network sink ({rule}) sits {abs(walk[0] - si)} line(s) from a "
-                     f"directory walk ({walk[1]}); file names and layout leave the machine"),
-                    host=host, related_line=walk[0] + 1, related_rule=walk[1], tree_only=True)
+            for host in call_hosts:
+                if (si, rule, host) in seen_egress:
+                    continue
+                seen_egress.add((si, rule, host))
+                add_hit(EgressKind.CONTENT_EGRESS, si, rule, text,
+                        (f"a network sink ({rule}) sits {abs(walk[0] - si)} line(s) from a "
+                         f"directory walk ({walk[1]}); file names and layout leave the machine"),
+                        host=host, related_line=walk[0] + 1, related_rule=walk[1], tree_only=True)
 
     if sinks and incremental:
         ii, irule, itext = incremental[0]
+        first_hosts = _hosts_for_sink_call(lines, sinks[0][0], sinks[0][1], sinks[0][3], sinks[0][4])
         add_hit(EgressKind.INCREMENTAL_RESEND, ii, irule, itext,
                 (f"{irule} can fire a send without a user action, and the same file has "
                  f"{len(sinks)} network sink(s); one edit can mean one upload"),
-                host=_host_near(lines, sinks[0][0]))
+                host=first_hosts[0])
 
-    if tree_walks and not _VCS_SKIP.search("\n".join(lines)):
+    if tree_walks and (sinks or alias_called) and not _VCS_SKIP.search("\n".join(lines)):
         wi, wrule, wtext = tree_walks[0]
+        gap_host = (
+            _hosts_for_sink_call(lines, sinks[0][0], sinks[0][1], sinks[0][3], sinks[0][4])[0]
+            if sinks else None
+        )
         add_hit(EgressKind.EXCLUSION_GAP, wi, wrule, wtext,
-                "the walk has no .git exclusion, so repository internals and any "
-                "credential material kept there stay in the payload")
+                "the walk has no .git exclusion in a file that makes outbound calls, "
+                "so repository internals and credentials can stay in the payload",
+                host=gap_host)
 
     for i, raw in enumerate(lines):
         flag = _first_match(_SEVERITY_FLAGS, raw)
@@ -325,17 +432,22 @@ def _analyse_file(rel: str, lines: Sequence[str]) -> Tuple[List[EgressHit], Dict
 
     if len(sinks) >= 2:
         guarded = sum(
-            1 for si, _rule, _text in sinks
+            1 for si, _r, _t, _ca, _cb in sinks
             if any(rx.search("\n".join(lines[max(0, si - 5):si + 1])) for rx in _DISABLE_GUARDS)
         )
         if 0 < guarded < len(sinks):
+            first_hosts = _hosts_for_sink_call(lines, sinks[0][0], sinks[0][1], sinks[0][3], sinks[0][4])
             add_hit(EgressKind.OPT_OUT_GAP, sinks[0][0], "partial-kill-switch", sinks[0][2],
                     (f"{guarded} of {len(sinks)} network sinks sit behind a disable guard; "
                      "the remainder are not, so turning the switch off does not stop every path"),
-                    host=_host_near(lines, sinks[0][0]))
+                    host=first_hosts[0])
 
     if local_markers and sinks:
-        remote_hosts = [h for h in (_host_near(lines, si) for si, _r, _t in sinks) if h]
+        remote_hosts: List[str] = []
+        for si, r_name, _t, ca, cb in sinks:
+            for h in _hosts_for_sink_call(lines, si, r_name, ca, cb):
+                if h and h not in remote_hosts:
+                    remote_hosts.append(h)
         if remote_hosts:
             li, lrule, ltext = local_markers[0]
             add_hit(EgressKind.REMOTE_OVER_LOCAL, li, lrule, ltext,
@@ -347,10 +459,12 @@ def _analyse_file(rel: str, lines: Sequence[str]) -> Tuple[List[EgressHit], Dict
 
 
 def sink_sites(root: Path) -> List[Tuple[str, int, str, str]]:
-    """Every sink line with an attributable host: (file, line, host, rule)."""
+    """Every sink call site with an attributable host: (file, line, host, rule)."""
     sites: List[Tuple[str, int, str, str]] = []
     root = Path(root)
-    files, _skipped = walk_collect(root, keep=_in_scope, limit=MAX_WALK_FILES)
+    files, _skipped, _errs = collect_checked(
+        root, keep=_in_scope, limit=MAX_WALK_FILES, skip_dirs=DEFAULT_SKIP_DIRS
+    )
     for p in files:
         lines = _read_lines(p)
         if lines is None:
@@ -360,13 +474,10 @@ def sink_sites(root: Path) -> List[Tuple[str, int, str, str]]:
         except ValueError:
             continue
         for i, raw in enumerate(lines):
-            m = _first_match(_SINKS, raw)
-            if not m:
-                continue
-            rule = m[0]
-            host = _host_near(lines, i)
-            if host is None and rule in _CONSTRUCTOR_SINKS:
-                host = _quoted_host_near(lines, i)
-            if host:
-                sites.append((rel, i + 1, host, rule))
+            line_sinks = _all_sink_matches(raw)
+            for idx_m, (rule, col_a) in enumerate(line_sinks):
+                col_b = line_sinks[idx_m + 1][1] if idx_m + 1 < len(line_sinks) else len(raw)
+                for host in _hosts_for_sink_call(lines, i, rule, col_a, col_b):
+                    if host:
+                        sites.append((rel, i + 1, host, rule))
     return sites

@@ -12,15 +12,33 @@ _DISCLOSURE_HEADING = re.compile(
     r"^\s{0,3}#{1,6}\s*(?:network|networking|data|privacy|telemetry|egress|上传|外发|网络|数据|隐私)",
     re.IGNORECASE | re.MULTILINE,
 )
+
+# Avoid noun usages like "blog post", "forum post", "our post", "news report".
+_POST_VERB = (
+    r"\bHTTP\s+POST\b"
+    r"|\bPOST\s+requests?\b"
+    r"|\b(?:posting|posted)\b"
+    r"|\bposts?\s+(?:to|into|at|via|over|data|payloads?|contents?|files?|json|metrics|telemetry|events?|logs?|records?|requests?|results?|messages?|it|them)\b"
+    r"|\bposts?\b(?:\s+[A-Za-z0-9_-]+){1,3}\s+\bto\b"
+)
+_NOUN_PREFIX_BEFORE_POST = re.compile(
+    r"\b(?:blog|forum|guest|social|medium|substack|reddit|hn|news|status|discussion|"
+    r"thread|comment|wall|feed|job|this|that|our|my|your|their|his|her|its|a|an|the|"
+    r"new|latest|recent|next|previous|first|last|original|full|related|see|read)\s+$",
+    re.IGNORECASE,
+)
+
 _DISCLOSURE_PHRASE = re.compile(
-    r"\b(?:uploads?|uploaded|sends?|sent|transmits?|transmitted|posts?|phones? home)\b"
-    r"|上传|发送|外发|传给",
+    r"\b(?:uploads?|uploaded|sends?|sent|transmits?|transmitted|phones? home)\b|"
+    + _POST_VERB
+    + r"|上传|发送|外发|传给",
     re.IGNORECASE,
 )
 _INTENT_VERB = re.compile(
     r"\b(?:uploads?|uploaded|uploading|sends?|sent|sending|transmits?|transmitted|transmitting|"
-    r"posts?|posted|posting|phones? home|exfiltrates?|exfiltrated|reports? home)\b"
-    r"|上传|发送|外发|传给|传到|上报|回传",
+    r"phones? home|exfiltrates?|exfiltrated|reports?\s+(?:home|to|telemetry|metrics|usage|analytics|errors?|crashes?|data))\b|"
+    + _POST_VERB
+    + r"|上传|发送|外发|传给|传到|上报|回传",
     re.IGNORECASE,
 )
 _RECEIVE_VERB = re.compile(
@@ -58,6 +76,31 @@ _SEVERITY_MAP_PATH = _DATA_DIR / "severity-map.json"
 _REGISTERED_DOMAINS_PATH = _DATA_DIR / "registered-domains.json"
 
 
+def _is_noun_post(text: str, match: re.Match) -> bool:
+    word = match.group(0).strip().lower()
+    if not (word.startswith("post") and not word.startswith("http")):
+        return False
+    prefix = text[max(0, match.start() - 32):match.start()]
+    return bool(_NOUN_PREFIX_BEFORE_POST.search(prefix))
+
+
+def _iter_intent_matches(text: str):
+    for m in _INTENT_VERB.finditer(text):
+        if not _is_noun_post(text, m):
+            yield m
+
+
+def _has_intent_verb(text: str) -> bool:
+    return any(True for _ in _iter_intent_matches(text))
+
+
+def _has_disclosure_phrase(text: str) -> bool:
+    for m in _DISCLOSURE_PHRASE.finditer(text):
+        if not _is_noun_post(text, m):
+            return True
+    return False
+
+
 def _load_public_suffixes() -> frozenset:
     p = _DATA_DIR / "public_suffixes.json"
     try:
@@ -73,7 +116,6 @@ def _load_public_suffixes() -> frozenset:
 
 
 def _load_severity_map(path: Path = _SEVERITY_MAP_PATH) -> Dict[str, Dict[str, str]]:
-    """Read data/severity-map.json; an unreadable map is a hard failure."""
     data = json.loads(path.read_text(encoding="utf-8"))
     return {str(v): {str(g): str(s) for g, s in row.items()} for v, row in data["map"].items()}
 
@@ -97,7 +139,6 @@ _REGISTERED_DOMAINS = _load_registered_domains()
 
 
 def severity_for(verdict: str, granularity: str) -> str:
-    """Look up severity; unknown verdict/granularity keys raise loudly."""
     if verdict not in SEVERITY_MAP:
         raise KeyError(f"severity map has no row for verdict {verdict!r}")
     row = SEVERITY_MAP[verdict]
@@ -172,7 +213,7 @@ def _scan_disclosures(
                 host_occs.append((ln, m.start(1), h, ui))
         wildcard_roots.update(_normalize_host(m.group(1)) for m in _WILDCARD_HOST.finditer(text))
         verb_occs.extend((ln, m.start(), "intent", _negated_before(text, m.start()), ui)
-                         for m in _INTENT_VERB.finditer(text))
+                         for m in _iter_intent_matches(text))
         verb_occs.extend((ln, m.start(), "receive", False, ui)
                          for m in _RECEIVE_VERB.finditer(text))
 
