@@ -118,7 +118,7 @@ dsh-skill-link-sentinel [root]
 仓库级普查/回放脚本位于 `scripts/`，属性测试与报告校验器位于 `property_tests/`，不随插件安装包分发。
 
 ```bash
-python tests.py                   # 144 项单元与集成测试（仅标准库）
+python tests.py                   # 145 项单元与集成测试（仅标准库）
 python property_tests/main.py     # 21 项属性与穷举测试（需 pip install hypothesis）
 python probe_exit.py              # 13 场景退出码与 verdict 探针
 ```

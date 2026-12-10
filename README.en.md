@@ -118,7 +118,7 @@ dsh-skill-link-sentinel [root]
 Repo-level census/lint scripts live in `scripts/`, and property/report verifiers live in `property_tests/` (not packaged into the installed skill).
 
 ```bash
-python tests.py                   # 144 unit and integration tests (stdlib only)
+python tests.py                   # 145 unit and integration tests (stdlib only)
 python property_tests/main.py     # 21 property and exhaustive checks (requires hypothesis)
 python probe_exit.py              # 13 exit-code and verdict probes
 ```

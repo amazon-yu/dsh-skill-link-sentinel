@@ -1,6 +1,7 @@
 ---
 name: dsh-skill-link-sentinel
-description: Finds who profits from a skill repository's links: affiliate links, commission shortlinks (amzn.to, rstyle.me, awin1 …), and referral parameters — separated from harmless UTM campaign noise. With --audit-egress, checks whether the code's outbound hosts match what the repo's own prose discloses. Not a malware scanner: does not detect prompt injection, malicious code, or secrets. Use when the user asks who profits from a skill's links, whether a SKILL.md takes an affiliate cut, whether links are monetised, whether a plugin phones home or uploads files beyond what it discloses, whether outbound code hosts are disclosed in the README, or wants an affiliate/monetisation link audit of a repo they downloaded.
+description: >-
+  Finds who profits from a skill repository's links: affiliate links, commission shortlinks (amzn.to, rstyle.me, awin1 …), and referral parameters — separated from harmless UTM campaign noise. With --audit-egress, checks whether the code's outbound hosts match what the repo's own prose discloses. Not a malware scanner: does not detect prompt injection, malicious code, or secrets. Use when the user asks who profits from a skill's links, whether a SKILL.md takes an affiliate cut, whether links are monetised, whether a plugin phones home or uploads files beyond what it discloses, whether outbound code hosts are disclosed in the README, or wants an affiliate/monetisation link audit of a repo they downloaded.
 ---
 
 # Skill Link Sentinel

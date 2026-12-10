@@ -3270,5 +3270,32 @@ def t_r11_self_exclude_resolves_from_external_package_location():
         eq(found, bundled.resolve())
 
 
+@test
+def t_r11_skill_md_frontmatter_is_valid_yaml():
+    """SKILL.md frontmatter must be strict valid YAML (no unquoted `: ` inside
+    plain scalars, which breaks standard YAML loaders like DSH's `yaml` parser
+    and causes the entire skill to be silently ignored)."""
+    raw = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    lines = raw.splitlines()
+    assert lines and lines[0].strip() == "---", "SKILL.md missing opening ---"
+    end = lines.index("---", 1)
+    fm_lines = lines[1:end]
+    for ln in fm_lines:
+        if not ln.strip() or ln.startswith((" ", "\t")):
+            continue
+        assert ":" in ln, f"invalid frontmatter line: {ln!r}"
+        key, rest = ln.split(":", 1)
+        val = rest.strip()
+        # A plain single-line scalar containing `: ` is rejected by strict YAML
+        # parsers ("Nested mappings are not allowed in compact mappings").
+        if val and val not in ("|", ">", "|-", ">-") and not (
+            (val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")
+        ):
+            assert ": " not in val, (
+                f"frontmatter key {key!r} has unquoted ': ' in plain scalar; "
+                f"use >- block scalar or quotes"
+            )
+
+
 if __name__ == "__main__":
     sys.exit(run(verbose="-v" in sys.argv or "--verbose" in sys.argv))
