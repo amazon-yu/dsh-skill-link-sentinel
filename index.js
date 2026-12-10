@@ -48,7 +48,19 @@ async function loadSkills(signal) {
     signal?.throwIfAborted()
     const directory = join(SKILLS_ROOT, entry.name)
     const skillFile = join(directory, 'SKILL.md')
-    const parsed = parseSkill(await readFile(skillFile, 'utf8'), directory, skillFile)
+    // One malformed entry must not hide every other skill. A directory without
+    // SKILL.md (or with frontmatter this reader cannot parse) used to throw out
+    // of the whole loop, so provider.list() rejected and the bundle registered
+    // zero skills — a single stray directory silently disabled the plugin.
+    // Skip the bad entry, keep the good ones, and say what was skipped.
+    let parsed
+    try {
+      parsed = parseSkill(await readFile(skillFile, 'utf8'), directory, skillFile)
+    } catch (err) {
+      if (signal?.aborted) throw err
+      console.warn(`${PROVIDER_NAME}: skipping ${skillFile}: ${err?.message ?? err}`)
+      continue
+    }
     if (parsed !== undefined) skills.push(parsed)
   }
   return [...skills].sort((left, right) => left.name.localeCompare(right.name))

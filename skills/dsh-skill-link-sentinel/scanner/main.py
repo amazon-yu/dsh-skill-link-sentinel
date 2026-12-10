@@ -312,12 +312,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _self_dir(root: Path) -> Optional[Path]:
+    from .egress import _is_own_rule_table
+
     here = Path(__file__).resolve().parent
     own = here.parent if here.name == "scanner" else here
     if own == root or root in own.parents:
         return own
     for cand in (root / "dsh-skill-link-sentinel", root / "skills" / "dsh-skill-link-sentinel"):
-        if (cand / "SKILL.md").is_file() and (cand / "scanner").is_dir():
+        # Directory shape alone is forgeable: anyone who can drop a directory
+        # into the scanned repo can create `dsh-skill-link-sentinel/SKILL.md`
+        # plus an empty `scanner/` and have --self-exclude skip their entire
+        # payload, turning a monetised tree into `clean`/exit 0. Require the
+        # genuine rule table, verified by realpath or SHA-256 — the same check
+        # the egress side has always used.
+        probe = cand / "scanner" / "egress_probe.py"
+        if (cand / "SKILL.md").is_file() and probe.is_file() and _is_own_rule_table(probe):
             return cand.resolve()
     return own
 

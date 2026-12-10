@@ -575,6 +575,18 @@ def resolve_shortlink(
             )
             with opener.open(req, timeout=timeout) as resp:  # noqa: S310
                 landed = resp.geturl() or current
+                if hops == 0 and landed == current:
+                    # First hop answered 2xx without redirecting, so nothing
+                    # ever revealed the destination: with redirects disabled,
+                    # geturl() just echoes the URL we asked for. Treating "no
+                    # exception raised" as "arrived" let a short link that does
+                    # not redirect pass as `resolved`, which clears it out of
+                    # the unresolved count and can end the scan `clean` with
+                    # the destination never seen.
+                    # Only the first hop: after a manual redirect follow,
+                    # geturl() == current is the normal, correct arrival.
+                    return ResolveResult(original_url=url, status="unresolved",
+                                         hops=hops), budget
                 return ResolveResult(original_url=url, final_url=landed,
                                      status="resolved", hops=hops), budget
         except urllib.error.HTTPError as exc:
@@ -585,10 +597,10 @@ def resolve_shortlink(
             nxt = urljoin(current, location.strip())
             hops += 1
             if hops > max_redirects:
-                fh, _fp, _fq = split_url(nxt)
-                if fh in l2_set:
-                    return ResolveResult(original_url=url, final_url=nxt,
-                                         status="resolved", hops=hops), budget
+                # The chain was cut before this hop was ever requested, so its
+                # target is unverified. Reporting it as `resolved` wrote a
+                # destination into shortlink_resolved_to that nothing fetched;
+                # fail closed instead and let the unresolved count speak.
                 return ResolveResult(original_url=url, final_url=nxt,
                                      status="unresolved", hops=hops), budget
             current = nxt

@@ -202,6 +202,36 @@ def _is_own_rule_table(p: Path) -> bool:
     return False
 
 
+def _is_own_report_artifact(p: Path) -> bool:
+    """True for this tool's own JSON report, or the sidecar written beside it.
+
+    `action.yml` writes the report into the scan root by default, and
+    `_in_scope` accepts `.json` because config files can legitimately carry
+    hosts. Feeding the report back in made a second run audit its own output:
+    the `evidence` field echoes source lines, so `files_scanned` and
+    `sinks_found` grew between two runs on an unchanged tree — which breaks the
+    "two offline runs are byte-identical" guarantee the tests pin.
+    """
+    if p.suffix.lower() != ".json":
+        return False
+    try:
+        if p.stat().st_size > 16 * 1024 * 1024:
+            return False
+        head = p.read_text(encoding="utf-8", errors="replace")[:512]
+    except OSError:
+        return False
+    if '"tool"' in head and "dsh-skill-link-sentinel" in head:
+        return True
+    if p.name.endswith(".exemptions.json"):
+        sibling = p.with_name(p.name[: -len(".exemptions.json")] + ".json")
+        try:
+            sib_head = sibling.read_text(encoding="utf-8", errors="replace")[:512]
+        except OSError:
+            return False
+        return '"tool"' in sib_head and "dsh-skill-link-sentinel" in sib_head
+    return False
+
+
 def _is_genuine_sentinel_repo(root: Path) -> bool:
     """True only when *root* ships the real sentinel scanner rule table (by
     realpath or SHA-256). Writing ``skill-link-sentinel`` in a fake SKILL.md
@@ -256,6 +286,8 @@ def scan_egress(root: Path, *, skip_self: bool = False,
         if skip_self and self_dir is not None and self_dir in p.parents:
             return False
         if _is_own_rule_table(p):
+            return False
+        if _is_own_report_artifact(p):
             return False
         if genuine_self and _TEST_FILE.search(p.name):
             return False

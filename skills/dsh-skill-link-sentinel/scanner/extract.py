@@ -52,6 +52,26 @@ _AUTOLINK_RE = re.compile(r"<(https?://[^\s>]+)>", re.IGNORECASE)
 
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _INDENT_RE = re.compile(r"^(?:\t| {4,})\S")
+# A list item marker. An indented line that starts one is a *nested list
+# item*, never an indented code block: CommonMark measures the 4-space code
+# indent from the enclosing block's content column, not from column 0.
+_LIST_MARKER_RE = re.compile(r"^(?P<indent>[ \t]*)(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)")
+_TAB_STOP = 4
+
+
+def _indent_cols(line: str) -> int:
+    """Visual indentation column of *line*, expanding tabs to 4-column stops."""
+    cols = 0
+    for ch in line:
+        if ch == " ":
+            cols += 1
+        elif ch == "\t":
+            cols += _TAB_STOP - (cols % _TAB_STOP)
+        else:
+            break
+    return cols
+
+
 # Paired single backticks on one line: `like this`. A lone/unpaired backtick is
 # left alone, because masking it would swallow the rest of the line.
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
@@ -151,6 +171,10 @@ def strip_code_spans(
     fence_lang = ""
     fence_char = ""
     fence_len = 0
+    # Content columns of the list items currently open, innermost last. A line
+    # is an indented code block only when it sits 4+ columns past the content
+    # column of the list item enclosing it (or past column 0 outside any list).
+    list_stack: List[int] = []
     for line in lines:
         start, end = offset, offset + len(line)
         offset = end
@@ -181,7 +205,18 @@ def strip_code_spans(
                 if chars[i] != "\n":
                     chars[i] = " "
             continue
-        if _INDENT_RE.match(line) and not stripped.startswith(("```", "~~~")):
+        indent = _indent_cols(line)
+        while list_stack and indent < list_stack[-1]:
+            list_stack.pop()
+        lm = _LIST_MARKER_RE.match(line)
+        if lm is not None and stripped:
+            # Nested list item (or a new item at this level): content column is
+            # the end of the marker. Never an indented code block, so it stays
+            # unmasked and its links are still extracted.
+            list_stack.append(lm.end())
+            continue
+        base = list_stack[-1] if list_stack else 0
+        if indent >= base + _TAB_STOP and stripped and not stripped.startswith(("```", "~~~")):
             for i in range(start, end):
                 if i < len(chars) and chars[i] != "\n":
                     chars[i] = " "

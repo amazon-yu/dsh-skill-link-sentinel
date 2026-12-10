@@ -321,7 +321,14 @@ def resolve_provenance(
     # relative path); resolving it against the cwd was the old bug that turned
     # every in-body hit into `vendored`.
     raw = signal.source_file.replace("\\", "/")
-    rel = raw.lstrip("./")
+    # removeprefix, not lstrip: lstrip takes a *character set*, so a dot
+    # directory like `.agents/skills/x/SKILL.md` lost its leading dot and
+    # became `agents/skills/x/SKILL.md`, which does not exist. That made
+    # every signal in a dot-directory skill resolve to `vendored`, capping a
+    # real commission link at note/exit 1 instead of block/exit 2.
+    rel = raw
+    while rel.startswith("./"):
+        rel = rel[2:]
     if not rel or not (root / rel).is_file():
         return Provenance(authored=False, hops=0, chain=(), vendored=True)
     root_doc = find_skill_root(root, rel)
