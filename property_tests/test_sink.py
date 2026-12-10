@@ -68,7 +68,7 @@ def _exclusive_sample_rule(lines):
 
 def _scan_raw(text: str):
     """Run scan_egress on a temp tree with exactly this file content."""
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         p = Path(d)
         (p / "sample.py").write_text(text, encoding="utf-8")
         return scan_egress(p)

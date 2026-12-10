@@ -104,7 +104,7 @@ def _bash_far_block(draw) -> str:
 @given(st.data())
 def prop_exec_context_escalates(data):
     block = data.draw(_exec_block())
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         f = _write(Path(td), block)
         signals, counters = extract_links(f.read_text(encoding="utf-8"), str(f))
     exec_hits = [s for s in signals if s.code_exec]
@@ -121,7 +121,7 @@ def prop_exec_context_escalates(data):
 @given(st.data())
 def prop_inert_context_never_exec(data):
     block = data.draw(_inert_block())
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         f = _write(Path(td), block)
         signals, counters = extract_links(f.read_text(encoding="utf-8"), str(f))
     assert not [s for s in signals if s.code_exec], f"inert block escalated: {block!r}"
@@ -138,7 +138,7 @@ def prop_inert_context_never_exec(data):
 @given(st.data())
 def prop_bash_far_url_is_mention(data):
     block = data.draw(_bash_far_block())
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         f = _write(Path(td), block)
         signals, counters = extract_links(f.read_text(encoding="utf-8"), str(f))
     assert not [s for s in signals if s.code_exec], f"far URL escalated: {block!r}"
@@ -165,7 +165,7 @@ def prop_accounting_exact(data):
         u = f"https://aff-mention-{j}.example/click?ref=agent"
         mention_blocks.append("```python\n" + u + "\n```")
     text = "\n\n".join(exec_blocks + mention_blocks)
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         f = _write(Path(td), text)
         signals, counters = extract_links(f.read_text(encoding="utf-8"), str(f))
     assert counters["excluded_code_executable"] == n_exec
@@ -193,7 +193,7 @@ def prop_seen_dedup_does_not_swallow_exec(data):
     exec_lang = data.draw(st.sampled_from(_FENCE_LANGS_EXEC))
     verb = data.draw(_verb)
     text = f"```{inert_lang}\n{_URL}\n```\n\n```{exec_lang}\n{verb} {_URL}\n```"
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         f = _write(Path(td), text)
         signals, counters = extract_links(f.read_text(encoding="utf-8"), str(f))
     exec_hits = [s for s in signals if s.code_exec]
@@ -210,7 +210,7 @@ def prop_seen_dedup_does_not_swallow_exec(data):
 @given(st.data())
 def prop_same_tier_repeats_still_dedup(data):
     block = "```bash\ncurl " + _URL + "\n```\n\n```bash\ncurl " + _URL + "\n```"
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         f = _write(Path(td), block)
         signals, counters = extract_links(f.read_text(encoding="utf-8"), str(f))
     assert len([s for s in signals if s.code_exec]) == 1

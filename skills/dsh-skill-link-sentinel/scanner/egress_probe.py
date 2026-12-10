@@ -108,7 +108,8 @@ def render_sink_table() -> str:
     """Markdown block between SINK_DOC_BEGIN and SINK_DOC_END."""
     lines = [SINK_DOC_BEGIN, "", "| family | sink | pattern |", "| --- | --- | --- |"]
     for family, name, pattern in sink_rows():
-        lines.append(f"| {FAMILY_TITLES[family]} | `{name}` | `{pattern.replace('|', '\\|')}` |")
+        escaped = pattern.replace("|", "\\|")
+        lines.append(f"| {FAMILY_TITLES[family]} | `{name}` | `{escaped}` |")
     lines += ["", SINK_DOC_END]
     return "\n".join(lines)
 

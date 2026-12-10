@@ -10,7 +10,14 @@
   "files": [
     "index.js",
     "cordis.patch.yml",
-    "skills/",
+    "skills/dsh-skill-link-sentinel/SKILL.md",
+    "skills/dsh-skill-link-sentinel/__init__.py",
+    "skills/dsh-skill-link-sentinel/data/*.json",
+    "skills/dsh-skill-link-sentinel/scanner/*.py",
+    "skills/dsh-skill-link-sentinel/scripts/*.py",
+    "skills/dsh-skill-link-sentinel/scripts/*.cmd",
+    "skills/dsh-skill-link-sentinel/scripts/*.ps1",
+    "skills/dsh-skill-link-sentinel/scripts/*.sh",
     "README.md",
     "LICENSE"
   ],

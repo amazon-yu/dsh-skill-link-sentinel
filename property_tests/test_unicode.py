@@ -122,12 +122,12 @@ def test_extract_host_path_equal_after_wide_normalize(obf_url):
 @settings(max_examples=40, deadline=None)
 @given(_obfuscated_url())
 def test_pipeline_obfuscation_never_demotes_monetised(obf_url):
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         p = Path(d)
         (p / "README.md").write_text(MD_PAGE.format(url=BARE), encoding="utf-8")
         bare_fs, _ = scan(p)
     assert bare_fs, "baseline: bare monetised URL must be flagged"
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         p = Path(d)
         (p / "README.md").write_text(MD_PAGE.format(url=obf_url), encoding="utf-8")
         obf_fs, _ = scan(p)
