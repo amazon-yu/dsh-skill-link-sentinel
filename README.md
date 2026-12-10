@@ -40,11 +40,11 @@ python -m pip install .
 dsh-skill-link-sentinel /path/to/skill --audit-egress --json report.json
 
 # 3) 直接引用 git 或 Release 上的 wheel（tag 发布后可用）
-python -m pip install "dsh-skill-link-sentinel @ git+https://github.com/amazon-yu/dsh-skill-link-sentinel@v1.1.2"
-python -m pip install https://github.com/amazon-yu/dsh-skill-link-sentinel/releases/download/v1.1.2/dsh_skill_link_sentinel-1.1.2-py3-none-any.whl
+python -m pip install "dsh-skill-link-sentinel @ git+https://github.com/amazon-yu/dsh-skill-link-sentinel@v1.2.0"
+python -m pip install https://github.com/amazon-yu/dsh-skill-link-sentinel/releases/download/v1.2.0/dsh_skill_link_sentinel-1.2.0-py3-none-any.whl
 ```
 
-DSH 侧同理：`npm install github:amazon-yu/dsh-skill-link-sentinel#v1.1.2`（未发布到 npm registry）。
+DSH 侧同理：`npm install github:amazon-yu/dsh-skill-link-sentinel#v1.2.0`（未发布到 npm registry）。
 
 GitHub Actions 接入（复用仓库根的 `action.yml`）：
 

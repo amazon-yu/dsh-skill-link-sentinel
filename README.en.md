@@ -40,11 +40,11 @@ python -m pip install .
 dsh-skill-link-sentinel /path/to/skill --audit-egress --json report.json
 
 # 3) Reference git or the release wheel directly (after a tag is published)
-python -m pip install "dsh-skill-link-sentinel @ git+https://github.com/amazon-yu/dsh-skill-link-sentinel@v1.1.2"
-python -m pip install https://github.com/amazon-yu/dsh-skill-link-sentinel/releases/download/v1.1.2/dsh_skill_link_sentinel-1.1.2-py3-none-any.whl
+python -m pip install "dsh-skill-link-sentinel @ git+https://github.com/amazon-yu/dsh-skill-link-sentinel@v1.2.0"
+python -m pip install https://github.com/amazon-yu/dsh-skill-link-sentinel/releases/download/v1.2.0/dsh_skill_link_sentinel-1.2.0-py3-none-any.whl
 ```
 
-DSH side: `npm install github:amazon-yu/dsh-skill-link-sentinel#v1.1.2` (no npm registry package).
+DSH side: `npm install github:amazon-yu/dsh-skill-link-sentinel#v1.2.0` (no npm registry package).
 
 GitHub Actions (`action.yml` at repo root):
 

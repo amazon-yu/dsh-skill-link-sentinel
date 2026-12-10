@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dsh-skill-link-sentinel"
-version = "1.1.2"
+version = "1.2.0"
 description = "Audit SKILL.md trees for affiliate and commission links"
 readme = "README.md"
 requires-python = ">=3.10"
