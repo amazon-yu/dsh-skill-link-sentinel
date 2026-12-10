@@ -1,6 +1,7 @@
 # dsh-skill-link-sentinel
 
 [![CI](https://github.com/amazon-yu/dsh-skill-link-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/amazon-yu/dsh-skill-link-sentinel/actions/workflows/ci.yml)
+[![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)
