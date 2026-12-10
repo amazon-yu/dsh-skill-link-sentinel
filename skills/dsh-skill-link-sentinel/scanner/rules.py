@@ -342,11 +342,16 @@ def merge_findings(findings: Iterable[Finding]) -> List[Finding]:
         if cur is None:
             by_key[f.primary_key] = f
             continue
-        if _DISPOSITION_RANK[f.disposition] > _DISPOSITION_RANK[cur.disposition]:
+        # Rank by the full (disposition, severity, grade) tuple. Comparing only
+        # disposition then severity left A/LOW and B/LOW tied (both WARN), so
+        # the survivor was whichever file the walk happened to reach first:
+        # the same repo reported grade A or grade B depending on filenames.
+        new_rank = (_DISPOSITION_RANK[f.disposition], _SEVERITY_RANK[f.severity],
+                    _GRADE_RANK[f.grade])
+        cur_rank = (_DISPOSITION_RANK[cur.disposition], _SEVERITY_RANK[cur.severity],
+                    _GRADE_RANK[cur.grade])
+        if new_rank > cur_rank:
             by_key[f.primary_key] = f
-        elif _DISPOSITION_RANK[f.disposition] == _DISPOSITION_RANK[cur.disposition]:
-            if _SEVERITY_RANK[f.severity] > _SEVERITY_RANK[cur.severity]:
-                by_key[f.primary_key] = f
     # Second pass: fold positions and URLs of every duplicate into the winner.
     winners = list(by_key.values())
     groups: dict = {}

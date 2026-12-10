@@ -165,14 +165,39 @@ _LOCAL_MARKERS: Tuple[Tuple[str, re.Pattern], ...] = (
 _REMOTE_HOST = re.compile(r"https?://([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})")
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0", "::1"}
 _VCS_SKIP = re.compile(r"\.git\b|ignoreDirs|EXCLUDED?_DIRS?|exclude\s*[:=]|DEFAULT_SKIP_DIRS")
-_QUOTED_HOST = re.compile(r"[\'\"]([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})[\'\"]")
+_QUOTED_HOST = re.compile(
+    r"[\'\"]([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})(?:[/?#][^\'\"]*)?[\'\"]"
+)
+# A quoted token whose last label is a file extension is a filename, not a host.
+# `open('secret.txt').read()` next to a hostless sink used to be attributed as
+# host `secret.txt`, which stopped `has_hostless_finding` from firing and turned
+# a fail-closed `unknown-incomplete` (exit 3) into a fabricated
+# `undeclared-egress` (exit 1) naming a destination nothing can ever disclose.
+# Rejecting is the safe direction: the finding stays hostless and the audit
+# still says it could not finish.
+_FILE_EXT_TLDS = frozenset({
+    "txt", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg",
+    "conf", "env", "lock", "sum", "mod", "log", "md", "markdown", "rst",
+    "html", "htm", "css", "xml", "svg", "png", "jpg", "jpeg", "gif", "webp",
+    "ico", "bmp", "avif", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+    "py", "pyc", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts",
+    "go", "rs", "java", "kt", "rb", "php", "lua", "sh", "bash", "zsh",
+    "ps1", "psm1", "bat", "cmd", "exe", "dll", "so", "dylib", "whl", "egg",
+    "zip", "tar", "gz", "bz2", "xz", "7z", "rar", "db", "sqlite", "sqlite3",
+    "pem", "key", "crt", "cer", "pfx", "p12", "bak", "tmp", "swp",
+})
 _CONSTRUCTOR_SINKS = {"py-http-conn", "py-socket"}
 _ALIAS_ASSIGN = re.compile(
     r"\b(\w+)\s*=\s*(?:requests\.(?:Session|session)|httpx\.(?:Async)?Client)\s*\("
     r"|\basync\s+with\s+(?:requests\.(?:Session|session)|httpx\.(?:Async)?Client)\s*\(\s*\)\s+as\s+(\w+)"
 )
 _ALIAS_IMPORT = re.compile(r"\bimport\s+(?:requests|httpx)\s+as\s+(\w+)")
-_ALIAS_METHOD = re.compile(r"\.(?:get|post|put|delete|patch|head|request)\s*\(")
+# Only payload-carrying verbs mark a static limitation. A read-only `.get()` /
+# `.head()` on an aliased client cannot carry file content out, and counting it
+# made `s = requests.Session(); s.get('https://api.example.com/status')` fail
+# the entire audit closed as unknown-incomplete (exit 3) even when the docs
+# already disclosed that host.
+_ALIAS_METHOD = re.compile(r"\.(?:post|put|patch|request)\s*\(")
 
 
 def _in_scope(p: Path) -> bool:
@@ -318,15 +343,35 @@ def _host_near(lines: Sequence[str], idx: int) -> Optional[str]:
     return None
 
 
-def _quoted_host_near(lines: Sequence[str], idx: int, span_text: Optional[str] = None) -> Optional[str]:
+def _accept_quoted_host(token: str) -> bool:
+    """True when a quoted token is plausibly a host rather than a filename."""
+    if not token or token.lower() in _LOCAL_HOSTS:
+        return False
+    tld = token.rsplit(".", 1)[-1].lower()
+    return tld not in _FILE_EXT_TLDS
+
+
+def _quoted_host_near(lines: Sequence[str], idx: int, span_text: Optional[str] = None,
+                      *, window: bool = True) -> Optional[str]:
+    """Quoted bare host in the sink's own argument span, optionally nearby lines.
+
+    `window=False` restricts the search to the sink call itself. That is what a
+    regular call needs (`requests.post('api.example.com/upload', ...)` carries
+    its host in its own arguments) and it is what keeps `open('secret.txt')` on
+    a neighbouring line from being attributed as a destination. Constructor
+    sinks keep the window because their host legitimately sits on an earlier
+    line (`conn = HTTPSConnection(host)` / `sock = socket.create_connection(h)`).
+    """
     if span_text is not None:
         m = _QUOTED_HOST.search(span_text)
-        if m and m.group(1).lower() not in _LOCAL_HOSTS:
+        if m and _accept_quoted_host(m.group(1)):
             return m.group(1)
+    if not window:
+        return None
     lo, hi = max(0, idx - _HOST_WINDOW), min(len(lines), idx + _HOST_WINDOW + 1)
     for ln in lines[lo:hi]:
         m = _QUOTED_HOST.search(ln)
-        if m and m.group(1).lower() not in _LOCAL_HOSTS:
+        if m and _accept_quoted_host(m.group(1)):
             return m.group(1)
     return None
 
@@ -342,8 +387,17 @@ def _hosts_for_sink_call(lines: Sequence[str], si: int, rule: str, col_a: int, c
     if seg_hosts:
         return list(seg_hosts)
     host = _host_near(lines, si)
-    if host is None and rule in _CONSTRUCTOR_SINKS:
-        host = _quoted_host_near(lines, si, seg)
+    if host is None:
+        # Fall back to a quoted bare host for *every* sink, not just the two
+        # constructor sinks. `requests.post('api.example.com/upload', data=...)`
+        # carries no scheme, so _hosts_in_span finds nothing and the finding
+        # came out hostless — which fails the whole audit closed as
+        # unknown-incomplete while the clearest exfiltration shape in the
+        # language went unmatched against the docs.
+        # The window stays constructor-only: a regular call's host is in its own
+        # arguments, and widening it attributed neighbouring filenames
+        # (`open('secret.txt')`) as destinations.
+        host = _quoted_host_near(lines, si, seg, window=rule in _CONSTRUCTOR_SINKS)
     return [host]
 
 
