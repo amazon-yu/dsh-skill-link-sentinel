@@ -2,7 +2,9 @@ name: release
 
 on:
   push:
-    tags: ["v*"]
+    # Only immutable release tags. `v1` is a rolling ref that moves with main;
+    # matching it here minted a second Release on every move.
+    tags: ["v[0-9]*.[0-9]*.[0-9]*"]
   workflow_dispatch:
 
 permissions:
