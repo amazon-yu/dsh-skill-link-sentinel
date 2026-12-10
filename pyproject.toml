@@ -43,4 +43,11 @@ dsh_skill_link_sentinel = [
     "data/registered-domains.json",
     "data/severity-map.json",
     "SKILL.md",
+    # SKILL.md tells an agent to launch the scanner through scripts/run.sh /
+    # run.ps1 / run.cmd. Without these the wheel install ships a SKILL.md whose
+    # own run instructions point at files that are not there.
+    "scripts/run.py",
+    "scripts/run.sh",
+    "scripts/run.ps1",
+    "scripts/run.cmd",
 ]

@@ -20,9 +20,19 @@ from typing import Callable, FrozenSet, List, Optional, Tuple
 
 MAX_WALK_FILES = 20_000
 MAX_ENUMERATED_ENTRIES = 200_000
+# Derived artifacts, not authored source. Auditing them double-counts the code
+# they were generated from and — worse — audits a *stale* copy: a `build/lib`
+# left over from an older layout still matches every sink regex the current
+# source no longer contains, which is how the scanner came to convict its own
+# rule tables and declare its audit incomplete.
+# `dist/` is deliberately NOT here: it is the published artifact, so a host that
+# only exists there is still something a reader can execute.
 DEFAULT_SKIP_DIRS: FrozenSet[str] = frozenset({
     ".git", "node_modules", "__pycache__", ".venv",
+    "build", ".hypothesis", ".tox", ".mypy_cache", ".pytest_cache",
 })
+# Directory *suffixes* that mark packaging metadata rather than source.
+DEFAULT_SKIP_SUFFIXES: Tuple[str, ...] = (".egg-info",)
 
 
 def _is_link_or_junction(path: str) -> bool:
@@ -72,7 +82,7 @@ def collect_checked(
             dirnames.sort()
             kept_dirs: List[str] = []
             for d in dirnames:
-                if d in skip_dirs:
+                if d in skip_dirs or d.endswith(DEFAULT_SKIP_SUFFIXES):
                     continue
                 seen_entries += 1
                 if seen_entries > eff_max:

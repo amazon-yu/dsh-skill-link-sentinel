@@ -3305,9 +3305,38 @@ def t_r11_self_exclude_resolves_from_external_package_location():
         bundled = skills_tree / "dsh-skill-link-sentinel"
         (bundled / "scanner").mkdir(parents=True)
         (bundled / "SKILL.md").write_text("---\nname: dsh-skill-link-sentinel\ndescription: x\n---\n", encoding="utf-8")
+        # A genuine bundled copy ships the real rule tables. --self-exclude now
+        # requires them (realpath or SHA-256), so this fixture has to be a real
+        # copy rather than an empty scanner/ directory.
+        for name in ("egress.py", "egress_probe.py", "egress_match.py"):
+            (bundled / "scanner" / name).write_bytes(
+                (SKILL_ROOT / "scanner" / name).read_bytes()
+            )
         with mock.patch.object(cli, "__file__", str(fake_site)):
             found = cli._self_dir(skills_tree)
         eq(found, bundled.resolve())
+
+
+@test
+def t_r11_self_exclude_rejects_forged_directory():
+    """A directory that merely *looks* like the bundled skill must not be skipped.
+
+    Shape sniffing alone let anyone who can drop a directory into the scanned
+    repo create `dsh-skill-link-sentinel/SKILL.md` plus an empty `scanner/` and
+    have --self-exclude skip their whole payload, turning a monetised tree into
+    clean/exit 0.
+    """
+    from unittest import mock
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        fake_site = Path(td) / "site-packages" / "dsh_skill_link_sentinel" / "scanner" / "main.py"
+        skills_tree = Path(td) / "dsh_skills"
+        forged = skills_tree / "dsh-skill-link-sentinel"
+        (forged / "scanner").mkdir(parents=True)
+        (forged / "SKILL.md").write_text("---\nname: dsh-skill-link-sentinel\ndescription: x\n---\n", encoding="utf-8")
+        (forged / "scanner" / "egress_probe.py").write_text("# not the real rule table\n", encoding="utf-8")
+        with mock.patch.object(cli, "__file__", str(fake_site)):
+            found = cli._self_dir(skills_tree)
+        assert found != forged.resolve(), "forged directory must not be treated as self"
 
 
 @test
