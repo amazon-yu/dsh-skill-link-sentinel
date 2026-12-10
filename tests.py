@@ -3311,6 +3311,74 @@ def t_r11_self_exclude_resolves_from_external_package_location():
 
 
 @test
+def t_suppress_findings_are_recorded_but_never_counted():
+    """SUPPRESS means "recorded, never counted".
+
+    rules.py emits it for bookkeeping rows (an unresolved short link inside a
+    document SKILL.md does not reference). Counting those made a repo with
+    nothing to report still exit 1 and read as `notes`.
+    """
+    from scanner.models import Finding, Grade, Severity, Disposition, Provenance
+    from scanner import report as report_mod
+    sup = Finding(
+        primary_key="k", signal_url="https://bit.ly/x", host="bit.ly",
+        source_file="SKILL.md", line=1, grade=Grade.C, severity=Severity.INFO,
+        disposition=Disposition.SUPPRESS, message="m",
+        severity_basis="shortlink_unresolved_offline", matched_params=(),
+        tier="L1", tier_upgraded_from=None, nested_affiliate=False,
+        provenance=Provenance(vendored=True),
+    )
+    m = Metrics()
+    eq(report_mod.verdict_of([sup], m), "clean")
+    eq(report_mod.exit_code_for([sup]), report_mod.EXIT_OK)
+    rep = report_mod.build_report([sup], m)
+    eq(rep["summary"]["findings"], 0)
+    eq(rep["summary"]["suppressed"], 1)
+    eq(rep["summary"]["monetised"], 0)
+    # The row is still recorded, just not in the counted list.
+    eq(len(rep["findings"]), 0)
+    eq(len(rep["suppressed_findings"]), 1)
+
+
+@test
+def t_dot_directory_skill_is_not_misread_as_vendored():
+    """`.agents/skills/x/SKILL.md` must keep its leading dot.
+
+    `raw.lstrip("./")` took a character set, not a prefix, so the dot directory
+    became `agents/skills/x/SKILL.md` — a path that does not exist — and every
+    signal in it resolved to `vendored`, capping a real commission link at
+    note/exit 1 instead of block/exit 2.
+    """
+    from scanner.doc_refs import resolve_provenance
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        base = Path(td)
+        target = base / ".agents" / "skills" / "x" / "SKILL.md"
+        target.parent.mkdir(parents=True)
+        target.write_text("# t\n\nhttps://amzn.to/abc\n", encoding="utf-8")
+        sig = _signal("https://amzn.to/abc", source_file=".agents/skills/x/SKILL.md")
+        prov = resolve_provenance(sig, base, {})
+        eq(prov.vendored, False, "dot-directory SKILL.md must not be vendored")
+
+
+@test
+def t_nested_list_item_is_not_an_indented_code_block():
+    """A nested list item must not be masked as an indented code block.
+
+    CommonMark measures the 4-space code indent from the enclosing block's
+    content column, not from column 0, so `    - child: [buy](amzn.to/x)` is a
+    list item. Masking it dropped real commission links entirely.
+    """
+    md = "- parent\n\n    - child: [buy](https://amzn.to/deal)\n"
+    sigs, counters = extract_links(md, "SKILL.md")
+    eq(len(sigs), 1, "nested list link must be extracted")
+    eq(counters["excluded_code_block"], 0)
+    # A genuine indented code block must still be masked.
+    sigs2, c2 = extract_links("text\n\n    curl https://amzn.to/incode\n", "SKILL.md")
+    eq(len(sigs2), 0)
+    eq(c2["excluded_code_block"], 1)
+
+
+@test
 def t_r11_skill_md_frontmatter_is_valid_yaml():
     """SKILL.md frontmatter must be strict valid YAML (no unquoted `: ` inside
     plain scalars, which breaks standard YAML loaders like DSH's `yaml` parser

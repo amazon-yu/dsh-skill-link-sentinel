@@ -86,17 +86,32 @@ def format_report_text(report: Dict, *, top: int = 20, no_color: bool = False) -
     # --- link audit one-liner --------------------------------------------------
     findings = report.get("findings", []) or []
     grades = summary.get("by_grade", {})
-    monetised = sum(
-        1 for f in findings
-        if f.get("grade") == "A"
-        or (f.get("evidence") or {}).get("severity_basis") == "code_block_monetised_exec"
-    )
+    # Read the count report.py already decided. Recomputing it here is how the
+    # text render came to disagree with the verdict: this file used its own
+    # `grade == "A" or basis == "code_block_monetised_exec"` rule, which counts
+    # a Grade B context-param finding as not monetised while verdict_of counts
+    # it as monetised.
+    monetised = summary.get("monetised")
+    if monetised is None:
+        monetised = sum(
+            1 for f in findings
+            if f.get("grade") == "A"
+            or (f.get("evidence") or {}).get("severity_basis") == "code_block_monetised_exec"
+        )
+    suppressed = summary.get("suppressed", 0) or 0
     net_part = f"resolved {net.get('shortlink_resolved', 0)}/{net.get('shortlink_attempted', 0)}" \
         if report.get("network_enabled") else "offline"
     out.append(
         f"links: {det.get('candidates_raw', 0)} scanned · {monetised} monetised · "
         f"A{grades.get('A', 0)} B{grades.get('B', 0)} C{grades.get('C', 0)} · {net_part}"
     )
+    # SUPPRESS rows are recorded but never counted, and they no longer live in
+    # `findings`. Say how many were withheld so a clean verdict never reads as
+    # "nothing was there at all" — the rows are in the JSON under
+    # suppressed_findings.
+    if suppressed:
+        out.append(f"  {_paint('note:', _YELLOW, color)} {suppressed} suppressed row(s) "
+                   f"recorded but not counted (see suppressed_findings in the JSON report)")
 
     # --- findings table --------------------------------------------------------
     if findings:
@@ -188,13 +203,21 @@ def format_summary_line(report: Dict) -> str:
     """One CI-friendly line: ``sentinel: clean (54 links, 0 monetised, egress=declared)``."""
     verdict = report.get("verdict", "error")
     det = (report.get("metrics", {}).get("deterministic") or {})
+    summary = report.get("summary", {}) or {}
     findings = report.get("findings", []) or []
-    monetised = sum(
-        1 for f in findings
-        if f.get("grade") == "A"
-        or (f.get("evidence") or {}).get("severity_basis") == "code_block_monetised_exec"
-    )
-    extra = f", {len(findings)} flagged" if (findings and monetised == 0) else ""
+    # Same single source as the text render: report.py already decided both
+    # numbers, so read them instead of re-deriving a third definition here.
+    monetised = summary.get("monetised")
+    flagged = summary.get("findings")
+    if monetised is None:
+        monetised = sum(
+            1 for f in findings
+            if f.get("grade") == "A"
+            or (f.get("evidence") or {}).get("severity_basis") == "code_block_monetised_exec"
+        )
+    if flagged is None:
+        flagged = len(findings)
+    extra = f", {flagged} flagged" if (flagged and monetised == 0) else ""
     egress = report.get("egress")
     egress_part = f"egress={egress['verdict']}" if egress else "egress=n/a"
     return (f"sentinel: {verdict} ({det.get('candidates_raw', 0)} links, "

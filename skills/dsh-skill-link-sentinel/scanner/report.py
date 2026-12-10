@@ -109,15 +109,36 @@ def overall_verdict(link_verdict: str, egress_verdict: Optional[str] = None) -> 
     return link_verdict
 
 
-def _is_monetised_finding(f: Finding) -> bool:
-    """True when a finding represents real monetisation/attribution evidence
-    (excluding unresolved-shortlink bookkeeping notes and plain non-affiliate
-    code_block_exec shell URLs)."""
+def active_findings(findings: Iterable[Finding]) -> List[Finding]:
+    """Findings that count toward the verdict, the exit code and the totals.
+
+    SUPPRESS is the one disposition whose whole meaning is "recorded, never
+    counted": rules.py emits it for bookkeeping rows (an unresolved short link
+    inside a document SKILL.md does not reference). Counting those made a repo
+    with nothing to report still exit 1 and read as `notes`, so every consumer
+    below filters through here instead of deciding for itself.
+    """
+    return [f for f in findings if f.disposition is not Disposition.SUPPRESS]
+
+
+def is_monetised(f: Finding) -> bool:
+    """The single definition of "this finding is real monetisation evidence".
+
+    Excludes unresolved-shortlink bookkeeping notes and plain non-affiliate
+    `code_block_exec` shell URLs. Every consumer (verdict, exit code, JSON
+    summary, text render, CI summary line) must ask this one function, so a
+    report can never say "1 monetised" in one place and "0 monetised" in
+    another.
+    """
     if f.severity_basis.startswith("shortlink_unresolved"):
         return False
     if f.severity_basis == "code_block_exec":
         return False
     return True
+
+
+def monetised_count(findings: Iterable[Finding]) -> int:
+    return sum(1 for f in active_findings(findings) if is_monetised(f))
 
 
 def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "warn") -> str:
@@ -130,18 +151,18 @@ def verdict_of(findings: List[Finding], metrics: Metrics, *, fail_on: str = "war
     """
     if metrics.scan_errors > 0 or metrics.warnings:
         return "error"
+    active = active_findings(findings)
     gate_rank = _GATE_RANK.get(fail_on, _GATE_RANK["warn"])
     # A confirmed monetisation finding at or above the gate outranks an
     # unresolved shortlink count, while bookkeeping notes (shortlink_unresolved*)
     # and plain non-affiliate shell URLs (code_block_exec) must never label a
     # repo "monetised".
-    if any(_DISP_RANK[f.disposition] >= gate_rank and _is_monetised_finding(f)
-           for f in findings):
+    if any(_DISP_RANK[f.disposition] >= gate_rank and is_monetised(f) for f in active):
         return "monetised"
     if (metrics.network.offline_unresolved_candidates > 0
             or getattr(metrics.network, "unresolved_shortlinks", 0) > 0):
         return "unresolved"
-    if findings:
+    if active:
         return "notes"
     return "clean"
 
@@ -191,6 +212,7 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         )
 
     lv = verdict_of(ordered, metrics, fail_on=fail_on)
+    active = active_findings(ordered)
     report = {
         "tool": "dsh-skill-link-sentinel",
         "version": __version__,
@@ -209,8 +231,10 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
         "verdict": overall_verdict(lv, egress.verdict if egress else None),
         "summary": {
             "link_verdict": lv,
-            "findings": len(ordered),
-            "by_grade": findings_by_grade(ordered),
+            "findings": len(active),
+            "monetised": monetised_count(ordered),
+            "suppressed": len(ordered) - len(active),
+            "by_grade": findings_by_grade(active),
             "by_disposition": findings_by_disposition(ordered),
             "warnings": warnings,
         },
@@ -252,7 +276,16 @@ def build_report(findings: List[Finding], metrics: Metrics, *, network_enabled: 
                 "unresolved_shortlinks": getattr(net, "unresolved_shortlinks", 0),
             },
         },
-        "findings": [_finding_to_dict(f) for f in ordered],
+        # `findings` carries only the rows that count, so len(report["findings"])
+        # always equals summary.findings. SUPPRESS rows move to their own key:
+        # keeping them in `findings` let a machine consumer read one row out of
+        # a report whose summary said 0 and whose exit code was 0, which is the
+        # same shape of contradiction this change set exists to remove. Nothing
+        # is discarded — suppressed_findings still records every row and its
+        # disposition.
+        "findings": [_finding_to_dict(f) for f in active],
+        "suppressed_findings": [_finding_to_dict(f) for f in ordered
+                                if f.disposition is Disposition.SUPPRESS],
         "egress": _egress_block(egress),
     }
     if out:
@@ -431,8 +464,10 @@ def exit_code_for(findings: List[Finding], *, fail_on: str = "warn", scan_error:
     gate_rank = _GATE_RANK.get(fail_on, _GATE_RANK["warn"])
     # Findings below the gate still exit 1 rather than 0: the report contains
     # something the reader may want to look at, and a zero would say otherwise.
-    worst = EXIT_FINDINGS if findings else EXIT_OK
-    for f in findings:
+    # SUPPRESS rows are filtered first so a bookkeeping-only report exits 0.
+    active = active_findings(findings)
+    worst = EXIT_FINDINGS if active else EXIT_OK
+    for f in active:
         if _DISP_RANK[f.disposition] >= gate_rank:
             # Reaching the caller's chosen gate IS an exit-2 gate trip,
             # including `--fail-on low` matching NOTE findings.
